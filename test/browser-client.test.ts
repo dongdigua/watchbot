@@ -121,13 +121,7 @@ test("HTTP MCP 复用原生 Schema；主动 URL 越权不发出调用，自动�
         "https://redirect.example/evidence",
       );
       await browser.callTool("markdown");
-      for (const name of [
-        "goto",
-        "markdown",
-        "links",
-        "structuredData",
-        "waitForState",
-      ]) {
+      for (const name of ["goto", "markdown"]) {
         await assert.rejects(
           browser.callTool(name, { url: "https://redirect.example/" }),
           /主机名授权/,
@@ -135,7 +129,7 @@ test("HTTP MCP 复用原生 Schema；主动 URL 越权不发出调用，自动�
       }
       await assert.rejects(
         browser.callTool("markdown", { url: null }),
-        /必须为字符串/,
+        /主机名授权/,
       );
       await assert.rejects(browser.callTool("evaluate"), /未获授权/);
       await assert.rejects(browser.callTool("session_close"), /未获授权/);

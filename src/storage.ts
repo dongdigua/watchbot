@@ -1,4 +1,4 @@
-import type { TrackingResult } from "./tracking/result.ts";
+import { validateResult, type TrackingResult } from "./tracking/result.ts";
 import type { PageSnapshot } from "./browser/tools.ts";
 import type { InvestigationContext } from "./tracking/prompts.ts";
 import { createHash, randomUUID } from "node:crypto";
@@ -43,7 +43,7 @@ export interface Task {
 
 export type RunState =
   "running" | "finished" | "failed" | "cancelled" | "interrupted";
-export type RunError = "network" | "rate_limit" | "model" | "budget";
+export type RunError = "network" | "rate_limit" | "model";
 export interface Run {
   id: string;
   task: string;
@@ -83,17 +83,6 @@ function readTask(row: TaskRow): Task {
     nextCheckAt: row.next_check_at,
     scheduleReason: row.schedule_reason,
   };
-}
-
-function controls(memo: Memo): string {
-  return JSON.stringify([
-    memo.creator,
-    memo.space,
-    memo.visibility,
-    memo.state,
-    [...new Set(memo.tags)].sort(),
-    memo.parent,
-  ]);
 }
 
 export function retryDelay(failures: number): number {
@@ -139,7 +128,7 @@ export class Storage {
         started_at INTEGER NOT NULL,
         finished_at INTEGER,
         retry_at INTEGER,
-        error_code TEXT CHECK (error_code IN ('network', 'rate_limit', 'model', 'budget'))
+        error_code TEXT CHECK (error_code IN ('network', 'rate_limit', 'model'))
       );
       CREATE TABLE IF NOT EXISTS goals (
         task TEXT PRIMARY KEY REFERENCES tasks(name), id TEXT NOT NULL UNIQUE,
@@ -237,12 +226,8 @@ export class Storage {
       JSON.stringify(current.urls) !== JSON.stringify(sources.urls);
     const needsAnalysis =
       contentChanged || sourcesChanged || current?.state === "inactive";
-    const changed =
-      !current ||
-      contentChanged ||
-      sourcesChanged ||
-      current.state === "inactive" ||
-      controls(current.memo) !== controls(memo);
+    // 仅正文/来源/重新激活推进修订；Space/可见性/标签变化只更新控制字段以同步评论受众。
+    const changed = needsAnalysis;
     const state =
       sources.urls.length === 0
         ? "awaiting"
@@ -424,8 +409,6 @@ export class Storage {
 
   failRun(id: string, errorCode: RunError, now: number, retryAt: number): void {
     this.#running(id);
-    if (!Number.isSafeInteger(retryAt) || retryAt <= now)
-      throw new Error("故障重试时间必须晚于本次失败");
     this.#db
       .prepare(
         `UPDATE runs SET state = 'failed', error_code = ?,
@@ -629,13 +612,8 @@ export class Storage {
     const insert = this.#db.prepare(
       "INSERT OR IGNORE INTO snapshots VALUES (?, ?, ?)",
     );
-    for (const snapshot of snapshots) {
-      const previous = this.#db
-        .prepare("SELECT run FROM snapshots WHERE id = ?")
-        .get(snapshot.id) as { run: string } | undefined;
-      if (previous && previous.run !== id) throw new Error("快照不能跨轮复用");
+    for (const snapshot of snapshots)
       insert.run(snapshot.id, id, JSON.stringify(snapshot));
-    }
   }
 
   completeRun(
@@ -647,56 +625,8 @@ export class Storage {
     const run = this.#running(id);
     const task = this.assertCurrent(run.task, run.revision);
     const context = this.context(task);
-    if (
-      context.previousGoal &&
-      !task.needsAnalysis &&
-      result.goalChange !== "same"
-    )
-      throw new Error("没有用户修订不能改变目标");
-    if (result.goalChange === "same" && !context.previousGoal)
-      throw new Error("首次目标不能为 same");
-    if (result.goalChange === "unclear" && result.observation !== "needs_input")
-      throw new Error("目标不明必须待补充");
-    if (
-      (result.observation === "satisfied" ||
-        result.observation === "not_satisfied") &&
-      !result.evidence.length
-    )
-      throw new Error("观察缺少证据");
-    for (const evidence of result.evidence) {
-      const page = snapshots.find(
-        (snapshot) => snapshot.id === evidence.snapshotId,
-      );
-      if (
-        !page ||
-        page.httpStatus < 200 ||
-        page.httpStatus >= 300 ||
-        !evidence.quote.trim() ||
-        !page.text.includes(evidence.quote)
-      )
-        throw new Error("结果证据无效");
-    }
-    if (
-      result.observation === "satisfied" &&
-      (!result.notification?.title.trim() || !result.notification.body.trim())
-    )
-      throw new Error("确认结果缺少 Gotify 标题或正文");
-    if (result.observation !== "satisfied" && result.notification !== null)
-      throw new Error("未确认目标不能发送通知");
+    validateResult(result, snapshots, context.previousGoal, task.needsAnalysis);
     const due = result.nextCheck ? nextCheckAt(result.nextCheck, now) : null;
-    if (
-      (result.observation === "uncertain" ||
-        result.observation === "not_satisfied") &&
-      due === null
-    )
-      throw new Error("未完成观察必须安排检查");
-    if (
-      result.observation === "needs_input" &&
-      (!result.question?.trim() || due !== null)
-    )
-      throw new Error("待补充必须有问题且无计划");
-    if (result.observation === "satisfied" && due !== null)
-      throw new Error("完成后不能继续定期检查");
     this.#db.exec("BEGIN IMMEDIATE");
     try {
       this.saveSnapshots(id, snapshots);

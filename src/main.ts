@@ -54,9 +54,9 @@ async function main(): Promise<void> {
             signal,
           );
           storage.rememberOwnComment(task.name, updated);
-        } catch {
+        } catch (error) {
           sync.suspend(task.name);
-          throw new Error("评论权限维护失败");
+          throw error;
         }
       }
     }
@@ -83,14 +83,14 @@ async function main(): Promise<void> {
         task = storage.getTask(name)!;
         await permissions(task, true);
         return task;
-      } catch {
+      } catch (error) {
         const task = storage.getTask(name);
         if (task) {
           sync.suspend(name);
           nextSync = Math.min(nextSync, Date.now() + 60_000);
           await permissions(task, false);
         }
-        throw new Error("任务当前授权或评论无法确认");
+        throw error;
       }
     }
 
@@ -162,6 +162,7 @@ async function main(): Promise<void> {
           run: run.id,
           scheduledAt: task.nextCheckAt,
         });
+        const started = Date.now();
         const outcome = await investigate(
           model,
           storage.context(task),
@@ -178,6 +179,7 @@ async function main(): Promise<void> {
             run: run.id,
             reason: outcome.reason,
             httpStatus: outcome.httpStatus,
+            durationMs: Date.now() - started,
           });
           throw new Error("调查未提交有效结果");
         }
@@ -196,6 +198,7 @@ async function main(): Promise<void> {
           state: updated.state,
           nextCheckAt: updated.nextCheckAt,
           snapshots: outcome.snapshots.length,
+          durationMs: Date.now() - started,
         });
       } catch {
         if (storage.getRun(run.id)?.state === "running") {
@@ -280,8 +283,6 @@ async function main(): Promise<void> {
       await new Promise<void>((resolve) =>
         signal.addEventListener("abort", () => resolve(), { once: true }),
       );
-    clearInterval(timer);
-    await Promise.allSettled(pending);
     log("stopped");
   } finally {
     if (timer) clearInterval(timer);

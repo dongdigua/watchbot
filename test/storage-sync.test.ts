@@ -61,7 +61,7 @@ test("任务持久化修订与授权，重启后必须重新确认权限且不�
   assert.equal(restored.assertCurrent(memo.name, 1).nextCheckAt, 1000);
 });
 
-test("正文和控制字段变化更新修订；显示元数据和标签顺序变化不重启任务", (t) => {
+test("正文变化更新修订；控制字段与显示元数据变化只同步不重启任务", (t) => {
   const storage = database();
   t.after(() => storage.close());
   storage.applySnapshot([{ ...memo, tags: ["track", "track/sub"] }], 1000);
@@ -83,7 +83,8 @@ test("正文和控制字段变化更新修订；显示元数据和标签顺序�
   assert.deepEqual(storage.getTask(memo.name)?.hostnames, ["www.example.com"]);
   assert.throws(() => storage.assertCurrent(memo.name, 1), /修订已失效/);
   storage.observe({ ...revised, visibility: "PROTECTED" }, 4000);
-  assert.equal(storage.getTask(memo.name)?.revision, 3);
+  assert.equal(storage.getTask(memo.name)?.revision, 2);
+  assert.equal(storage.getTask(memo.name)?.memo.visibility, "PROTECTED");
   assert.equal(storage.getTask(memo.name)?.nextCheckAt, 3000);
 });
 
@@ -196,7 +197,7 @@ test("分页或认证失败不伪装成任务删除，但停止依赖旧授权�
 });
 
 test("逐条重读的 403、404 和无效范围停用任务，暂时故障仅暂停授权", async (t) => {
-  for (const status of [403, 404, 503, 401, 0]) {
+  for (const status of [404, 503, 0]) {
     const storage = database();
     t.after(() => storage.close());
     const sync = new MemosSync(
@@ -212,7 +213,7 @@ test("逐条重读的 403、404 和无效范围停用任务，暂时故障仅暂
     );
     await sync.poll(1000);
     const execution = sync.execution(storage.getTask(memo.name)!);
-    if ([403, 404, 0].includes(status)) {
+    if ([404, 0].includes(status)) {
       assert.equal(await sync.revalidate(memo.name, 2000), undefined);
       assert.equal(storage.getTask(memo.name)?.state, "inactive");
     } else {

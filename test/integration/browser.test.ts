@@ -50,7 +50,7 @@ test(
       () => {},
     );
     try {
-      const adapter = browserTools(browser, () => {});
+      const adapter = browserTools(browser);
       const navigate = adapter.tools.find((tool) => tool.name === "goto")!;
       const markdown = adapter.tools.find((tool) => tool.name === "markdown")!;
       await navigate.execute("integration-goto", {

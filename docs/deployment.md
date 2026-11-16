@@ -72,4 +72,4 @@ QUADLET_UNIT_DIRS=/path/to/quadlets \
   /usr/lib/systemd/system-generators/podman-system-generator --user --dryrun
 ```
 
-generator 路径以发行版为准。宿主机实际构建、镜像行为、资源限制和备份恢复仍需验收。Node 基础镜像当前使用 `node:24-trixie-slim`，尚未固定摘要。开发用 `dev/docker-compose.yml` 保留；临时私网联调与恢复方式见 README。
+generator 路径以发行版为准。宿主机实际构建、镜像行为、资源限制和备份恢复仍需验收。Node 基础镜像当前使用 `node:26-trixie-slim`，尚未固定摘要。开发用 `dev/docker-compose.yml` 保留；临时私网联调与恢复方式见 README。

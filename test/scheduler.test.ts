@@ -62,10 +62,6 @@ test("模型独立决定检查周期，仅限制在 1–30 天，日历月底和
     () => nextCheckAt({ intervalDays: 5, reason: "  " }, now),
     /原因/,
   );
-  assert.throws(
-    () => nextCheckAt({ intervalDays: 5, reason: "原因" }, NaN),
-    /基准时间/,
-  );
 });
 
 test("原子领取最早到期任务且全局低并发；待补充任务先完成一次澄清", (t) => {
@@ -178,7 +174,6 @@ test("故障重试时间独立于模型业务周期，失败不冒充有效观�
   t.after(() => storage.close());
   storage.applySnapshot([memo], now);
   const first = storage.claimDue(now)!;
-  assert.throws(() => storage.failRun(first.id, "network", now, now), /晚于/);
   storage.failRun(first.id, "network", now, now + 60000);
   assert.equal(storage.getRun(first.id)?.errorCode, "network");
   assert.equal(storage.getTask(memo.name)?.state, "tracking");

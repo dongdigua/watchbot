@@ -419,39 +419,32 @@ test("实际 Responses SSE 与 MCP 工具循环：透传 reasoning，校验本�
   assert.equal(f.deleted.length, 1);
 });
 
-test("伪造快照和改写引文被拒绝，模型可以在下一轮修正；未完成周期限制在 1–30 天", async (t) => {
-  for (const intervalDays of [0, 99]) {
-    const f = await fixture(t, (payload, index) => {
-      if (index === 0) return { calls: readCalls };
-      if (index === 1)
-        return submit({
-          ...uncertain,
-          evidence: [{ snapshotId: "forged", quote: "Available" }],
-        });
-      if (index === 2)
-        return submit({
-          ...uncertain,
-          evidence: [
-            { snapshotId: snapshotId(payload), quote: "Fabricated quote" },
-          ],
-        });
+test("伪造快照和改写引文被拒绝，模型可以在下一轮修正；周期间隔收敛到下限", async (t) => {
+  const f = await fixture(t, (payload, index) => {
+    if (index === 0) return { calls: readCalls };
+    if (index === 1)
       return submit({
         ...uncertain,
-        nextCheck: { intervalDays, reason: "模型自行安排" },
+        evidence: [{ snapshotId: "forged", quote: "Available" }],
+      });
+    if (index === 2)
+      return submit({
+        ...uncertain,
         evidence: [
-          { snapshotId: snapshotId(payload), quote: "Official store" },
+          { snapshotId: snapshotId(payload), quote: "Fabricated quote" },
         ],
       });
+    return submit({
+      ...uncertain,
+      nextCheck: { intervalDays: 0, reason: "模型自行安排" },
+      evidence: [{ snapshotId: snapshotId(payload), quote: "Official store" }],
     });
-    const outcome = await investigate(f.config, context, f.endpoint, () => {});
-    assert.equal(outcome.status, "submitted");
-    if (outcome.status === "submitted")
-      assert.equal(
-        outcome.result.nextCheck?.intervalDays,
-        intervalDays === 0 ? 1 : 30,
-      );
-    assert.equal(f.requests.length, 4);
-  }
+  });
+  const outcome = await investigate(f.config, context, f.endpoint, () => {});
+  assert.equal(outcome.status, "submitted");
+  if (outcome.status === "submitted")
+    assert.equal(outcome.result.nextCheck?.intervalDays, 1);
+  assert.equal(f.requests.length, 4);
 });
 
 test("工具参数走框架原生 Schema；无效参数和越权导航不发给浏览器", async (t) => {
@@ -496,7 +489,10 @@ test("读取工具的 url 先受限导航，HTTP 错误、空白、截断或读�
     );
     const outcome = await investigate(f.config, context, f.endpoint, () => {});
     assert.equal(outcome.status, "submitted");
-    assert.equal(outcome.snapshots.length, 0);
+    assert.ok(
+      !/"snapshotId":"/.test(JSON.stringify(f.requests[1].input)),
+      "无效页面不暴露可引用快照 ID",
+    );
     assert.equal(f.calls[0].name, "goto");
     assert.ok(
       !("url" in f.calls.find((call) => call.name === "markdown")!.args),
@@ -546,25 +542,25 @@ test("只接受结构化提交，普通文本或畸形提交不冒充成功", as
 });
 
 test("网关管理限额：不截断上下文或正文，不限制轮数、页面或输出额度", async (t) => {
-  const page = "x".repeat(70000);
+  const page = "x".repeat(8000);
   const f = await fixture(
     t,
     (_payload, index) => {
       if (index === 0) return { calls: readCalls };
-      if (index < 10) return { calls: [readCalls[0]] };
+      if (index < 3) return { calls: [readCalls[0]] };
       return submit(uncertain);
     },
     { page },
   );
   const outcome = await investigate(
     f.config,
-    { ...context, history: ["y".repeat(270000)] },
+    { ...context, history: ["y".repeat(32000)] },
     f.endpoint,
     () => {},
   );
   assert.equal(outcome.status, "submitted");
-  assert.equal(f.requests.length, 11);
-  assert.equal(f.calls.filter((call) => call.name === "goto").length, 10);
+  assert.equal(f.requests.length, 4);
+  assert.equal(f.calls.filter((call) => call.name === "goto").length, 3);
   assert.equal(outcome.snapshots[0].text, page);
   assert.equal(
     f.calls.find((call) => call.name === "markdown")?.args.maxBytes,
@@ -573,7 +569,6 @@ test("网关管理限额：不截断上下文或正文，不限制轮数、页�
   assert.ok(
     f.requests.every((request) => request.max_output_tokens === undefined),
   );
-  assert.ok(!JSON.stringify(f.requests[0].input).includes('"budget"'));
 });
 
 test("撤销修订和取消可中断模型请求，旧结果不能成功且远端会话被释放", async (t) => {

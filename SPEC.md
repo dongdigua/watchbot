@@ -385,7 +385,7 @@ remind-me-later/
 
 部署仅提供 `Containerfile` 和用户级 systemd Quadlet。应用镜像只包含 Node 与编译后的服务代码；浏览器使用独立的官方 `lightpanda/browser:latest` 镜像，覆盖默认 CDP 启动命令，运行原生 HTTP MCP。应用与浏览器通过 Quadlet pod 的回环地址通信，不发布 MCP 端口。无需 Webhook 接收端或业务 HTTP 管理端口。
 
-应用使用 glibc 基础镜像，建议 `node:24-trixie-slim` 并固定摘要。浏览器沿用官方镜像，不自行下载和锁定二进制。内网服务使用正确 CA 信任，不关闭 TLS 校验。
+应用使用 glibc 基础镜像，建议 `node:26-trixie-slim` 并固定摘要。浏览器沿用官方镜像，不自行下载和锁定二进制。内网服务使用正确 CA 信任，不关闭 TLS 校验。
 
 使用 rootless Podman，应用镜像以非 root 用户运行并持久化数据目录；浏览器沿用官方镜像默认用户，以 `Memory=512m` 限制内存，当前不另设 CPU/进程限制。不挂载 Podman socket。浏览器不加载应用 `.env`，不传入 Memos、Gotify 和模型密钥；不挂载应用数据目录。
 

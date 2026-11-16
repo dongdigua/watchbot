@@ -20,11 +20,11 @@ function text(result: CallToolResult): string {
     .join("\n");
 }
 
-export function browserTools(browser: Browser, assertCurrent: () => void) {
+export function browserTools(browser: Browser) {
   const snapshots: PageSnapshot[] = [];
   let navigation: { url: string; status: number } | undefined;
+  // 授权与取消检查由 browser.callTool 入口统一执行；模型可见错误统一脱敏，不回传 MCP/网络原始文本。
   async function call(name: string, args: Record<string, unknown>) {
-    assertCurrent();
     try {
       return await browser.callTool(name, args);
     } catch {
@@ -52,9 +52,7 @@ export function browserTools(browser: Browser, assertCurrent: () => void) {
     description: tool.description ?? tool.name,
     parameters: tool.inputSchema,
     executionMode: "sequential",
-    execute: async (_id, value, signal) => {
-      assertCurrent();
-      signal?.throwIfAborted();
+    execute: async (_id, value) => {
       const args = { ...(value as Record<string, unknown>) };
       let result: CallToolResult;
       if (tool.name === "goto") result = await navigate(args);
@@ -85,6 +83,16 @@ export function browserTools(browser: Browser, assertCurrent: () => void) {
         ) {
           const after = text(await call("getUrl", {})).trim();
           const body = text(result);
+          // 失败抓取也留作来源记录（供下轮复查），但只有有效页面才暴露可引用快照 ID。
+          const snapshot = {
+            id: randomUUID(),
+            url: after,
+            fetchedAt: Date.now(),
+            httpStatus: navigation.status,
+            text: body,
+            hash: createHash("sha256").update(body).digest("hex"),
+          };
+          snapshots.push(snapshot);
           if (
             before === navigation.url &&
             after === before &&
@@ -93,15 +101,6 @@ export function browserTools(browser: Browser, assertCurrent: () => void) {
             body.trim() &&
             !body.includes("[truncated]")
           ) {
-            const snapshot = {
-              id: randomUUID(),
-              url: after,
-              fetchedAt: Date.now(),
-              httpStatus: navigation.status,
-              text: body,
-              hash: createHash("sha256").update(body).digest("hex"),
-            };
-            snapshots.push(snapshot);
             result = {
               ...result,
               content: [
@@ -119,8 +118,6 @@ export function browserTools(browser: Browser, assertCurrent: () => void) {
           }
         }
       }
-      assertCurrent();
-      signal?.throwIfAborted();
       return {
         content: [
           ...result.content.filter((item) => item.type === "text"),

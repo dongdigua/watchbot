@@ -1,3 +1,5 @@
+import { serviceEndpoint } from "../config.ts";
+
 export class GotifyError extends Error {
   readonly status: number | undefined;
 
@@ -12,21 +14,7 @@ export class GotifyClient {
   #token: string;
 
   constructor(base: string, token: string) {
-    try {
-      this.#base = new URL(base.endsWith("/") ? base : `${base}/`);
-    } catch {
-      throw new Error("Gotify 连接配置无效");
-    }
-    if (
-      !["http:", "https:"].includes(this.#base.protocol) ||
-      this.#base.username ||
-      this.#base.password ||
-      this.#base.search ||
-      this.#base.hash ||
-      !token ||
-      /[\r\n]/.test(token)
-    )
-      throw new Error("Gotify 连接配置无效");
+    this.#base = serviceEndpoint(base, token, "Gotify");
     this.#token = token;
   }
 
@@ -55,14 +43,14 @@ export class GotifyClient {
       await response.body?.cancel();
       throw new GotifyError(response.status);
     }
+    // 2xx 即发送成功；消息 ID 尽力解析，解析失败不触发重试以免重复通知。
     try {
       const body = (await response.json()) as { id?: unknown };
-      if (!Number.isSafeInteger(body.id) || Number(body.id) <= 0)
-        throw new Error();
-      return String(body.id);
+      if (Number.isSafeInteger(body.id) && Number(body.id) > 0)
+        return String(body.id);
     } catch {
-      signal?.throwIfAborted();
-      throw new Error("Gotify 响应无效");
+      /* 解析失败不影响发送结果。 */
     }
+    return "";
   }
 }

@@ -1,3 +1,5 @@
+import { serviceEndpoint } from "../config.ts";
+
 export interface TrackingScope {
   space: string;
   author: string;
@@ -84,22 +86,7 @@ export class MemosClient {
   #token: string;
 
   constructor(base: string, token: string) {
-    try {
-      this.#base = new URL(base.endsWith("/") ? base : `${base}/`);
-    } catch {
-      throw new Error("Memos 连接配置无效");
-    }
-    if (
-      !["http:", "https:"].includes(this.#base.protocol) ||
-      this.#base.username ||
-      this.#base.password ||
-      this.#base.search ||
-      this.#base.hash ||
-      !token ||
-      /[\r\n]/.test(token)
-    ) {
-      throw new Error("Memos 连接配置无效");
-    }
+    this.#base = serviceEndpoint(base, token, "Memos");
     this.#token = token;
   }
 
@@ -302,24 +289,16 @@ export class MemosClient {
       !["PRIVATE", "SPACE", "PROTECTED", "PUBLIC"].includes(visibility)
     )
       throw new Error("仅允许维护机器人自有评论权限");
-    const current = readMemo(
-      await this.#get(resource(comment.name, "memos"), {}, signal),
-    );
-    if (
-      current.name !== comment.name ||
-      current.creator !== scope.robot ||
-      current.parent !== comment.parent
-    )
-      throw new Error("机器人评论身份核对失败");
+    // 入参来自存储已核对的机器人自有评论，直接 PATCH；只核对远端返回结果。
     const result = readMemo(
       await this.#get(
-        current.name,
+        resource(comment.name, "memos"),
         { updateMask: "space,visibility" },
         signal,
         {
           method: "PATCH",
           body: {
-            name: current.name,
+            name: comment.name,
             space: resource(space, "spaces"),
             visibility,
           },
@@ -327,12 +306,12 @@ export class MemosClient {
       ),
     );
     if (
-      result.name !== current.name ||
+      result.name !== comment.name ||
       result.creator !== scope.robot ||
       result.space !== space ||
       result.visibility !== visibility
     )
       throw new Error("评论权限更新核对失败");
-    return { ...result, parent: current.parent };
+    return { ...result, parent: comment.parent };
   }
 }

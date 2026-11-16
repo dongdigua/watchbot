@@ -11,7 +11,7 @@ import {
   investigationPrompt,
   type InvestigationContext,
 } from "./prompts.ts";
-import { resultSchema, type TrackingResult } from "./result.ts";
+import { resultSchema, validateResult, type TrackingResult } from "./result.ts";
 
 export type InvestigationOutcome = {
   snapshots: PageSnapshot[];
@@ -69,66 +69,14 @@ export async function investigate(
       execute: async (_id, submitted) => {
         active();
         if (result) throw new Error("本轮结果已经提交");
-        if (!submitted.goal.trim() || !submitted.summary.trim())
-          throw new Error("目标与结论不能为空");
         if (!sources.urls.length && submitted.observation !== "needs_input")
           throw new Error("缺少正文授权来源时必须请求补充");
-        if (
-          context.previousGoal &&
-          context.canChangeGoal === false &&
-          submitted.goalChange !== "same"
-        )
-          throw new Error("没有用户修订时不能新建或改变历史目标");
-        if (!context.previousGoal && submitted.goalChange === "same")
-          throw new Error("首次理解目标应标为 new");
-        if (
-          submitted.goalChange === "unclear" &&
-          submitted.observation !== "needs_input"
-        )
-          throw new Error("目标变化不明确时必须询问用户");
-        if (submitted.observation === "needs_input") {
-          if (!submitted.question?.trim() || submitted.nextCheck !== null)
-            throw new Error("待补充结果必须包含问题且不安排常规检查");
-        } else if (submitted.question !== null)
-          throw new Error("非待补充结果不应包含问题");
-        if (submitted.observation === "satisfied") {
-          if (
-            !submitted.notification?.title.trim() ||
-            !submitted.notification.body.trim()
-          )
-            throw new Error("确认目标时必须撰写 Gotify title 和 body");
-          if (!submitted.evidence.length || submitted.nextCheck !== null)
-            throw new Error("确认事件必须有本轮证据，完成后不再安排检查");
-        } else if (submitted.notification !== null) {
-          throw new Error("只有已确认目标才能撰写 Gotify 通知");
-        }
-        if (
-          submitted.observation !== "satisfied" &&
-          submitted.observation !== "needs_input"
-        ) {
-          if (
-            !submitted.nextCheck ||
-            !Number.isFinite(submitted.nextCheck.intervalDays) ||
-            !submitted.nextCheck.reason.trim()
-          )
-            throw new Error("未完成的有效观察必须包含下次检查计划");
-        }
-        if (
-          submitted.observation === "not_satisfied" &&
-          !submitted.evidence.length
-        )
-          throw new Error("尚未满足也必须有有效信息，否则应为无法确认");
-        for (const reference of submitted.evidence) {
-          const snapshot = snapshots.find(
-            (item) => item.id === reference.snapshotId,
-          );
-          if (
-            !snapshot ||
-            !reference.quote.trim() ||
-            !snapshot.text.includes(reference.quote)
-          )
-            throw new Error("证据快照不属于本轮或引文与原文不符");
-        }
+        validateResult(
+          submitted,
+          snapshots,
+          context.previousGoal,
+          context.canChangeGoal ?? true,
+        );
         result = {
           ...submitted,
           nextCheck: submitted.nextCheck && {
@@ -154,7 +102,7 @@ export async function investigate(
         active,
         signal,
       );
-      const adapter = browserTools(browser, active);
+      const adapter = browserTools(browser);
       snapshots = adapter.snapshots;
       tools.unshift(...adapter.tools);
     }

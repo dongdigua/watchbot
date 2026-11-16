@@ -163,7 +163,7 @@ test("完成后的措辞更新重评估但不重复事件；明确换目标可�
   );
 });
 
-test("修订撤销未发送交付与旧运行；没有用户修改不能自动换目标", (t) => {
+test("正文修订撤销未发送交付与旧运行；可见性变化只同步受众不丢交付", (t) => {
   const storage = database();
   t.after(() => storage.close());
   storage.completeRun(storage.claimDue(1000)!.id, waiting, [page], 1000);
@@ -172,18 +172,42 @@ test("修订撤销未发送交付与旧运行；没有用户修改不能自动�
     () => storage.completeRun(run.id, waiting, [page], 2000),
     /不能改变目标/,
   );
+  // 仅可见性变化：修订不变，待发送评论保留。
   storage.observe({ ...memo, visibility: "PUBLIC" }, 3000);
-  assert.equal(storage.dueDeliveries(3000).length, 0);
+  assert.equal(storage.getTask(memo.name)?.revision, run.revision);
+  assert.equal(storage.getTask(memo.name)?.memo.visibility, "PUBLIC");
+  assert.equal(storage.dueDeliveries(3000).length, 1);
+  // 正文修订：撤销旧运行与待发送交付。
+  storage.observe({ ...memo, content: `${memo.content} 修订` }, 4000);
+  assert.equal(storage.dueDeliveries(4000).length, 0);
   assert.throws(
     () =>
       storage.completeRun(
         run.id,
         { ...confirmed, goalChange: "same" },
         [page],
-        3000,
+        4000,
       ),
     /修订已失效/,
   );
+});
+
+test("已完成任务仅可见性变化不丢失待发送 Gotify", (t) => {
+  const storage = database();
+  t.after(() => storage.close());
+  storage.completeRun(storage.claimDue(1000)!.id, confirmed, [page], 1000);
+  assert.equal(storage.getTask(memo.name)?.state, "completed");
+  const before = storage
+    .dueDeliveries(1000)
+    .filter((delivery) => delivery.channel === "gotify");
+  assert.equal(before.length, 1);
+  storage.observe({ ...memo, visibility: "PROTECTED" }, 2000);
+  assert.equal(storage.getTask(memo.name)?.state, "completed");
+  const after = storage
+    .dueDeliveries(2000)
+    .filter((delivery) => delivery.channel === "gotify");
+  assert.equal(after.length, 1);
+  assert.equal(after[0].id, before[0].id);
 });
 
 test("缺来源会被领取并进入待补充；作者留言按 UID、内容去重，机器人不自触发", (t) => {

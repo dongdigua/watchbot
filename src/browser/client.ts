@@ -1,6 +1,9 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
+import {
+  CallToolResultSchema,
+  type CallToolResult,
+} from "@modelcontextprotocol/sdk/types.js";
 import { assertAllowedUrl } from "./policy.ts";
 
 const readTools = new Set([
@@ -77,18 +80,17 @@ export async function openBrowser(
         if (!available.has(name)) throw new Error("浏览工具未获授权");
         const parameters = { ...args };
         if ("url" in parameters) {
-          if (typeof parameters.url !== "string") {
-            throw new Error("浏览 URL 必须为字符串");
-          }
-          parameters.url = assertAllowedUrl(parameters.url, allowed).href;
+          parameters.url = assertAllowedUrl(
+            parameters.url as string,
+            allowed,
+          ).href;
         }
-        const result = CallToolResultSchema.parse(
-          await client.callTool(
-            { name, arguments: parameters },
-            CallToolResultSchema,
-            { signal },
-          ),
-        );
+        // SDK 已按 CallToolResultSchema 解析；此处仅收窄其宽泛的返回联合类型。
+        const result = (await client.callTool(
+          { name, arguments: parameters },
+          CallToolResultSchema,
+          { signal },
+        )) as CallToolResult;
         assertCurrent();
         signal?.throwIfAborted();
         return result;
@@ -96,13 +98,8 @@ export async function openBrowser(
       close,
     };
   } catch (error) {
-    try {
-      await close();
-    } catch (cleanupError) {
-      throw new AggregateError([error, cleanupError], "浏览器连接及清理失败", {
-        cause: cleanupError,
-      });
-    }
+    // 清理失败不掩盖原始连接错误。
+    await close().catch(() => {});
     throw error;
   }
 }
