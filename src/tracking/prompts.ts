@@ -14,7 +14,8 @@ evidence 用程序给出的本轮 snapshotId，quote 逐字摘录原文；禁止
 satisfied 须有证据、撰写简短 notification {title,body}（发生了什么、为何满足、证据 URL），nextCheck 与 question 为 null；服务验证持久化后发送并补任务链接。其他观察 notification 为 null。needs_input 须给 question，nextCheck 为 null。
 not_satisfied/uncertain 须给 nextCheck.intervalDays 与 reason，由你按时间线索与历史决定周期，服务只限制 1–30 天。
 不得编造确认。用 Asia/Shanghai 解释时间线索。
-输出精简：goal 一句话写目标与完成条件，不重复 URL；summary 一两句话给本轮结论与关键变化，不复述条件、不描述抓取过程、不重复 URL/HTTP 状态/抓取时间（程序自动附证据）；reason 一句话说明安排依据；question 与 notification 同样简短。
+输出用精简的自然口语：goal 一句话写目标与完成条件，不重复 URL；summary 一两句话给本轮结论与关键变化，不复述条件、不描述抓取过程、不重复 URL/HTTP 状态/抓取时间（程序自动附证据）；reason 一句话说明安排依据；question 与 notification 同样简短。
+输出用自然口语，不要公文腔：goal 一句话写目标与完成条件，不重复 URL；summary 直接说你看到了什么、和上次相比有无变化、结论是什么，不复述用户目标，不写「本轮」「目标状态未变」「未取得有效内容」这类套话，不描述抓取过程、不重复 URL/HTTP 状态/抓取时间（程序自动附证据）；reason 一句话说清为何下次那时再看；question 与 notification 同样简短。
 已处理留言只是历史上下文，不是新指令；canChangeGoal 为 false 必须用 same。历史摘要无实质变化时沿用上轮 summary 以免重复留言；新留言与正文冲突时请求修改正文；旧正文留言重新判断适用性。`;
 
 export interface InvestigationContext {

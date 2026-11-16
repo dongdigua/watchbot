@@ -678,7 +678,7 @@ export class Storage {
       const description = `${result.summary}${references ? `\n\n${references}` : ""}`;
       const plan =
         state === "tracking" && due
-          ? `\n\n下次检查：${new Date(due).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false })}（Asia/Shanghai）。${result.nextCheck!.reason}`
+          ? `\n\n下次一定：${new Date(due).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false })}。${result.nextCheck!.reason}`
           : "";
       const ownNames = new Set(
         this.ownComments(task.name).map((memo) => memo.name),
@@ -730,7 +730,7 @@ export class Storage {
             task,
             "comment",
             `${task.name}:progress:${key}`,
-            `${newGoal ? `已接收，追踪目标：${result.goal}\n\n` : ""}${description}${plan}`,
+            `${newGoal ? `收到！目标：${result.goal}\n\n` : ""}${description}${plan}`,
             now,
           );
         }
