@@ -1,0 +1,35 @@
+{
+  "name": "remind-me-later",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.21.0",
+  "engines": {
+    "node": ">=24.16.0 <25"
+  },
+  "scripts": {
+    "dev": "pnpm build && pnpm start",
+    "check": "tsc --noEmit",
+    "test": "tsc -p tsconfig.test.json && node --test .test-build/test/*.test.js",
+    "test:integration": "tsc -p tsconfig.test.json && node --env-file-if-exists=.env --test --test-concurrency=1 .test-build/test/integration/*.test.js",
+    "model:check": "pnpm build && node --env-file-if-exists=.env dist/model-check.js",
+    "lint": "eslint src test eslint.config.js && prettier --check src test docs package.json tsconfig*.json eslint.config.js README.md",
+    "lint:fix": "eslint src test eslint.config.js --fix && prettier --write src test docs package.json tsconfig*.json eslint.config.js README.md",
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node --env-file-if-exists=.env dist/main.js"
+  },
+  "dependencies": {
+    "@earendil-works/pi-agent-core": "1.5.2",
+    "@earendil-works/pi-ai": "1.5.2",
+    "@earendil-works/pi-schema": "1.5.2",
+    "@modelcontextprotocol/sdk": "1.32.2"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "24.19.2",
+    "eslint": "10.15.0",
+    "prettier": "3.10.1",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.72.2"
+  }
+}

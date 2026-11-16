@@ -1,0 +1,301 @@
+import { loadModelConfig } from "./config.ts";
+import { MemosClient } from "./memos/client.ts";
+import { MemosSync } from "./memos/sync.ts";
+import { Storage, retryDelay, type Run, type Task } from "./storage.ts";
+import { investigate } from "./tracking/run.ts";
+import { GotifyClient } from "./delivery/gotify.ts";
+import { deliverPending } from "./delivery/worker.ts";
+import { TEST_MODE } from "./runtime.ts";
+
+function log(event: string, details: Record<string, unknown> = {}): void {
+  console.log(
+    JSON.stringify({ at: new Date().toISOString(), event, ...details }),
+  );
+}
+
+async function main(): Promise<void> {
+  const model = loadModelConfig();
+  const memos = new MemosClient(
+    process.env.MEMOS_URL ?? "",
+    process.env.MEMOS_API_KEY ?? "",
+  );
+  const gotify = new GotifyClient(
+    process.env.GOTIFY_URL ?? "",
+    process.env.GOTIFY_API_KEY ?? "",
+  );
+  const endpoint = new URL(
+    process.env.LIGHTPANDA_MCP_URL ?? "http://127.0.0.1:8000/mcp",
+  );
+  const storage = new Storage("data/tracker.sqlite");
+  const controller = new AbortController();
+  const { signal } = controller;
+  const stop = () => controller.abort();
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+  let timer: NodeJS.Timeout | undefined;
+  const pending = new Set<Promise<void>>();
+  try {
+    const scope = await memos.discoverScope(signal);
+    const sync = new MemosSync(storage, memos, scope);
+    signal.addEventListener("abort", () => sync.cancelAll(), { once: true });
+
+    async function permissions(task: Task, readable: boolean): Promise<void> {
+      for (const comment of storage.ownComments(task.name)) {
+        const visibility = readable ? task.memo.visibility : "PRIVATE";
+        const space = readable ? task.memo.space : comment.space;
+        if (comment.visibility === visibility && comment.space === space)
+          continue;
+        try {
+          const updated = await memos.setCommentPermissions(
+            scope,
+            comment,
+            space,
+            visibility,
+            signal,
+          );
+          storage.rememberOwnComment(task.name, updated);
+        } catch {
+          sync.suspend(task.name);
+          throw new Error("评论权限维护失败");
+        }
+      }
+    }
+
+    let prepareQueue: Promise<unknown> = Promise.resolve();
+    function serial<T>(operation: () => Promise<T>): Promise<T> {
+      const result = prepareQueue.then(operation);
+      prepareQueue = result.catch(() => {});
+      return result;
+    }
+    function prepare(name: string): Promise<Task | undefined> {
+      return serial(() => prepareCurrent(name));
+    }
+    async function prepareCurrent(name: string): Promise<Task | undefined> {
+      try {
+        let task = await sync.revalidate(name, Date.now(), signal);
+        if (!task) {
+          const old = storage.getTask(name);
+          if (old) await permissions(old, false);
+          return;
+        }
+        const comments = await memos.listComments(scope, task.memo, signal);
+        sync.comments(task, comments, Date.now());
+        task = storage.getTask(name)!;
+        await permissions(task, true);
+        return task;
+      } catch {
+        const task = storage.getTask(name);
+        if (task) {
+          sync.suspend(name);
+          nextSync = Math.min(nextSync, Date.now() + 60_000);
+          await permissions(task, false);
+        }
+        throw new Error("任务当前授权或评论无法确认");
+      }
+    }
+
+    let nextSync = 0;
+    async function synchronize(): Promise<void> {
+      try {
+        await serial(() => sync.poll(Date.now(), signal));
+        for (const task of storage.listTasks()) {
+          if (task.state === "inactive")
+            await serial(() => permissions(task, false));
+          else await prepare(task.name);
+        }
+        nextSync = Date.now() + 60 * 60_000;
+        log("synced", {
+          tasks: storage.listTasks().filter((task) => task.state !== "inactive")
+            .length,
+        });
+      } catch {
+        for (const task of storage.listTasks()) {
+          if (!task.verified) {
+            try {
+              await serial(() => permissions(task, false));
+            } catch {
+              /* 下次同步重试收紧。 */
+            }
+          }
+        }
+        nextSync = Date.now() + 60_000;
+        log("sync_retry");
+      }
+    }
+
+    async function runDue(run: Run): Promise<void> {
+      let execution: ReturnType<MemosSync["execution"]> | undefined;
+      try {
+        const task = await prepare(run.task);
+        if (!task || task.revision !== run.revision) {
+          storage.cancelRun(run.id, Date.now());
+          return;
+        }
+        if (task.urls.length === 0) {
+          storage.completeRun(
+            run.id,
+            {
+              goal:
+                storage.context(task).previousGoal?.description ??
+                "待明确的追踪目标",
+              goalChange: storage.context(task).previousGoal ? "same" : "new",
+              observation: "needs_input",
+              summary: "正文缺少有效授权来源",
+              notification: null,
+              question: TEST_MODE
+                ? "请在笔记正文补充来源链接（当前联调允许私网 HTTP/HTTPS），并说明何时算达成目标。"
+                : "请在笔记正文补充有效 HTTPS 来源链接，并说明何时算达成目标。",
+              nextCheck: null,
+              evidence: [],
+              timeClues: [],
+            },
+            [],
+            Date.now(),
+          );
+          log("needs_source", { task: task.name, run: run.id });
+          return;
+        }
+        execution = sync.execution(task);
+        log("investigation_started", {
+          task: task.name,
+          revision: task.revision,
+          run: run.id,
+          scheduledAt: task.nextCheckAt,
+        });
+        const outcome = await investigate(
+          model,
+          storage.context(task),
+          endpoint,
+          execution.assertCurrent,
+          AbortSignal.any([signal, execution.signal]),
+        );
+        storage.saveSnapshots(run.id, outcome.snapshots);
+        await prepare(task.name);
+        execution.assertCurrent();
+        if (outcome.status !== "submitted") {
+          log("investigation_failed", {
+            task: task.name,
+            run: run.id,
+            reason: outcome.reason,
+            httpStatus: outcome.httpStatus,
+          });
+          throw new Error("调查未提交有效结果");
+        }
+        storage.completeRun(
+          run.id,
+          outcome.result,
+          outcome.snapshots,
+          Date.now(),
+        );
+        const updated = storage.getTask(task.name)!;
+        log("investigation_finished", {
+          task: task.name,
+          revision: task.revision,
+          run: run.id,
+          observation: outcome.result.observation,
+          state: updated.state,
+          nextCheckAt: updated.nextCheckAt,
+          snapshots: outcome.snapshots.length,
+        });
+      } catch {
+        if (storage.getRun(run.id)?.state === "running") {
+          const task = storage.getTask(run.task);
+          if (
+            signal.aborted ||
+            execution?.signal.aborted ||
+            !task?.verified ||
+            task.revision !== run.revision
+          ) {
+            storage.cancelRun(run.id, Date.now());
+            log("investigation_cancelled", { task: run.task, run: run.id });
+          } else {
+            const failures = storage.failureCount(run.task);
+            storage.failRun(
+              run.id,
+              "model",
+              Date.now(),
+              Date.now() + retryDelay(failures),
+            );
+            storage.noteFailure(task, Date.now());
+            log("investigation_retry", { task: run.task, run: run.id });
+          }
+        }
+      } finally {
+        execution?.close();
+      }
+    }
+
+    let syncing = false;
+    let running = false;
+    let delivering = false;
+    function launch(operation: () => Promise<void>, done: () => void): void {
+      const promise = operation()
+        .catch(() => {
+          log("operation_retry");
+        })
+        .finally(() => {
+          pending.delete(promise);
+          done();
+        });
+      pending.add(promise);
+    }
+    function tick(): void {
+      if (signal.aborted) return;
+      if (!syncing && Date.now() >= nextSync) {
+        syncing = true;
+        launch(synchronize, () => {
+          syncing = false;
+        });
+        return;
+      }
+      if (syncing) return;
+      if (!running) {
+        const run = storage.claimDue(Date.now());
+        if (run) {
+          running = true;
+          launch(
+            () => runDue(run),
+            () => {
+              running = false;
+            },
+          );
+        }
+      }
+      if (!delivering) {
+        delivering = true;
+        launch(
+          () =>
+            deliverPending(storage, memos, gotify, scope, prepare, signal, log),
+          () => {
+            delivering = false;
+          },
+        );
+      }
+    }
+    await synchronize();
+    log("started", { testMode: TEST_MODE });
+    tick();
+    timer = setInterval(tick, 1000);
+    if (!signal.aborted)
+      await new Promise<void>((resolve) =>
+        signal.addEventListener("abort", () => resolve(), { once: true }),
+      );
+    clearInterval(timer);
+    await Promise.allSettled(pending);
+    log("stopped");
+  } finally {
+    if (timer) clearInterval(timer);
+    controller.abort();
+    await Promise.allSettled(pending);
+    process.off("SIGINT", stop);
+    process.off("SIGTERM", stop);
+    storage.close();
+  }
+}
+
+try {
+  await main();
+} catch {
+  log("startup_failed");
+  process.exitCode = 1;
+}

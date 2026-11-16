@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.test-build/
+data/
+dev/
+.env
+.env.*
+lightpanda-x86_64-linux
+pnpm-lock.yaml
+SPEC.md

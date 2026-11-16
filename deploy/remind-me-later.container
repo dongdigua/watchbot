@@ -1,0 +1,9 @@
+[Unit]
+Wants=remind-me-later-browser.container
+After=remind-me-later-browser.container
+
+[Container]
+Image=localhost/remind-me-later:latest
+Pod=remind-me-later.pod
+EnvironmentFile=%h/%N/.env
+Volume=%h/%N/data:/app/data:Z

@@ -1,0 +1,481 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { test } from "node:test";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { Storage } from "../src/storage.ts";
+import { DAY_MS } from "../src/scheduler.ts";
+import type { Memo, TrackingScope } from "../src/memos/client.ts";
+import { MemosClient } from "../src/memos/client.ts";
+import { GotifyClient, GotifyError } from "../src/delivery/gotify.ts";
+import { deliverPending } from "../src/delivery/worker.ts";
+import type { TrackingResult } from "../src/tracking/result.ts";
+import type { PageSnapshot } from "../src/browser/tools.ts";
+
+const scope: TrackingScope = {
+  space: "spaces/track",
+  author: "users/owner",
+  robot: "users/bot",
+};
+const memo: Memo = {
+  name: "memos/product",
+  creator: scope.author,
+  space: scope.space,
+  content: "#track 等正式发售 https://example.com/product",
+  visibility: "SPACE",
+  state: "NORMAL",
+  tags: ["track"],
+  parent: "",
+  updateTime: "",
+};
+const page: PageSnapshot = {
+  id: "snapshot",
+  url: "https://example.com/product",
+  httpStatus: 200,
+  fetchedAt: 1000,
+  hash: "hash",
+  text: "正式发售，现可购买",
+};
+const waiting: TrackingResult = {
+  goal: "正式发售",
+  goalChange: "new",
+  observation: "not_satisfied",
+  summary: "仍在等待",
+  notification: null,
+  question: null,
+  nextCheck: { intervalDays: 2, reason: "等待官方更新" },
+  evidence: [{ snapshotId: page.id, quote: "正式发售" }],
+  timeClues: [],
+};
+const confirmed: TrackingResult = {
+  ...waiting,
+  observation: "satisfied",
+  summary: "已正式发售",
+  nextCheck: null,
+  notification: {
+    title: "模型的标题",
+    body: "模型的正文：现可购买 https://example.com/product",
+  },
+};
+
+function database() {
+  const storage = new Storage(":memory:");
+  storage.bindScope(scope);
+  storage.applySnapshot([memo], 1000);
+  return storage;
+}
+
+test("有效观察、证据、完成和双路发送原子保存；无变化不刷评论", (t) => {
+  const storage = database();
+  t.after(() => storage.close());
+  const run = storage.claimDue(1000)!;
+  assert.throws(() => storage.completeRun(run.id, confirmed, [], 1000), /证据/);
+  assert.equal(storage.getRun(run.id)?.state, "running");
+  assert.equal(storage.dueDeliveries(1000).length, 0);
+  storage.completeRun(run.id, waiting, [page], 1000);
+  assert.equal(storage.getTask(memo.name)?.nextCheckAt, 1000 + 2 * DAY_MS);
+  assert.equal(storage.getTask(memo.name)?.needsAnalysis, false);
+  const acknowledgement = storage.dueDeliveries(1000);
+  assert.deepEqual(
+    acknowledgement.map((delivery) => delivery.channel),
+    ["comment"],
+  );
+  storage.finishDelivery(acknowledgement[0].id, "memos/comment");
+  const next = storage.claimDue(1000 + 2 * DAY_MS)!;
+  storage.completeRun(
+    next.id,
+    {
+      ...waiting,
+      goalChange: "same",
+      evidence: [{ snapshotId: "next", quote: "正式发售" }],
+    },
+    [{ ...page, id: "next" }],
+    1000 + 2 * DAY_MS,
+  );
+  assert.equal(storage.dueDeliveries(1000 + 2 * DAY_MS).length, 0);
+  const final = storage.claimDue(1000 + 4 * DAY_MS)!;
+  storage.completeRun(
+    final.id,
+    {
+      ...confirmed,
+      goalChange: "same",
+      evidence: [{ snapshotId: "final", quote: "现可购买" }],
+    },
+    [{ ...page, id: "final" }],
+    1000 + 4 * DAY_MS,
+  );
+  assert.equal(storage.getTask(memo.name)?.state, "completed");
+  assert.equal(storage.getTask(memo.name)?.nextCheckAt, null);
+  assert.equal(storage.claimDue(1000 + 100 * DAY_MS), undefined);
+  const deliveries = storage.dueDeliveries(1000 + 4 * DAY_MS);
+  assert.deepEqual(
+    deliveries.map((delivery) => delivery.channel),
+    ["comment", "gotify"],
+  );
+  assert.deepEqual(JSON.parse(deliveries[1].content), confirmed.notification);
+  assert.equal(
+    storage.context(storage.getTask(memo.name)!).previousGoal?.completed,
+    true,
+  );
+});
+
+test("完成后的措辞更新重评估但不重复事件；明确换目标可通知新事件", (t) => {
+  const storage = database();
+  t.after(() => storage.close());
+  storage.completeRun(storage.claimDue(1000)!.id, confirmed, [page], 1000);
+  for (const delivery of storage.dueDeliveries(1000))
+    storage.finishDelivery(delivery.id, "remote");
+  storage.observe({ ...memo, content: `${memo.content} 谢谢` }, 2000);
+  const revised = storage.claimDue(2000)!;
+  assert.ok(revised);
+  storage.completeRun(
+    revised.id,
+    {
+      ...confirmed,
+      goalChange: "same",
+      evidence: [{ snapshotId: "second", quote: "现可购买" }],
+    },
+    [{ ...page, id: "second" }],
+    2000,
+  );
+  assert.equal(storage.dueDeliveries(2000).length, 0);
+  storage.observe({ ...memo, content: `${memo.content} 这次等新品二代` }, 3000);
+  storage.completeRun(
+    storage.claimDue(3000)!.id,
+    {
+      ...confirmed,
+      goal: "二代正式发售",
+      evidence: [{ snapshotId: "third", quote: "现可购买" }],
+    },
+    [{ ...page, id: "third" }],
+    3000,
+  );
+  assert.equal(
+    storage
+      .dueDeliveries(3000)
+      .filter((delivery) => delivery.channel === "gotify").length,
+    1,
+  );
+});
+
+test("修订撤销未发送交付与旧运行；没有用户修改不能自动换目标", (t) => {
+  const storage = database();
+  t.after(() => storage.close());
+  storage.completeRun(storage.claimDue(1000)!.id, waiting, [page], 1000);
+  const run = storage.claimDue(1000 + 2 * DAY_MS)!;
+  assert.throws(
+    () => storage.completeRun(run.id, waiting, [page], 2000),
+    /不能改变目标/,
+  );
+  storage.observe({ ...memo, visibility: "PUBLIC" }, 3000);
+  assert.equal(storage.dueDeliveries(3000).length, 0);
+  assert.throws(
+    () =>
+      storage.completeRun(
+        run.id,
+        { ...confirmed, goalChange: "same" },
+        [page],
+        3000,
+      ),
+    /修订已失效/,
+  );
+});
+
+test("缺来源会被领取并进入待补充；作者留言按 UID、内容去重，机器人不自触发", (t) => {
+  const storage = database();
+  t.after(() => storage.close());
+  storage.observe({ ...memo, content: "#track 关注一下" }, 1000);
+  const run = storage.claimDue(1000)!;
+  const needsInput: TrackingResult = {
+    ...waiting,
+    observation: "needs_input",
+    question: "请提供来源与完成条件",
+    nextCheck: null,
+    evidence: [],
+  };
+  storage.completeRun(run.id, needsInput, [], 1000);
+  assert.equal(storage.getTask(memo.name)?.state, "awaiting");
+  assert.deepEqual(
+    storage.dueDeliveries(1000).map((delivery) => delivery.channel),
+    ["comment"],
+  );
+  assert.equal(storage.claimDue(1001), undefined);
+  const user: Memo = {
+    ...memo,
+    name: "memos/user-comment",
+    parent: memo.name,
+    content: "请问进度",
+  };
+  const bot: Memo = {
+    ...user,
+    name: "memos/bot-comment",
+    creator: scope.robot,
+  };
+  const stranger: Memo = {
+    ...user,
+    name: "memos/stranger",
+    creator: "users/other",
+  };
+  assert.equal(
+    storage.recordComments(storage.getTask(memo.name)!, [bot, stranger], 2000),
+    false,
+  );
+  assert.equal(
+    storage.recordComments(
+      storage.getTask(memo.name)!,
+      [user, bot, stranger],
+      2000,
+    ),
+    true,
+  );
+  const revision = storage.getTask(memo.name)!.revision;
+  assert.equal(
+    storage.recordComments(
+      storage.getTask(memo.name)!,
+      [user, bot, stranger],
+      3000,
+    ),
+    false,
+  );
+  assert.equal(storage.getTask(memo.name)!.revision, revision);
+  assert.equal(
+    storage
+      .context(storage.getTask(memo.name)!)
+      .comments?.filter((comment) => comment.creator === scope.author).length,
+    1,
+  );
+  assert.ok(storage.claimDue(3000));
+});
+
+test("评论失败不阻塞 Gotify，重试不重新调查；title 和 body 来自模型", async (t) => {
+  const storage = database();
+  t.after(() => storage.close());
+  storage.completeRun(storage.claimDue(1000)!.id, confirmed, [page], 1000);
+  let commentAttempts = 0;
+  const sent: { title: string; body: string }[] = [];
+  const logs: string[] = [];
+  await deliverPending(
+    storage,
+    {
+      taskLink: () => "https://memos.example/memos/product",
+      createComment: async () => {
+        commentAttempts++;
+        throw new Error("offline");
+      },
+    },
+    {
+      send: async (title, body) => {
+        sent.push({ title, body });
+        return "42";
+      },
+    },
+    scope,
+    async () => storage.getTask(memo.name),
+    new AbortController().signal,
+    (event) => logs.push(event),
+  );
+  assert.equal(commentAttempts, 1);
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].title, confirmed.notification!.title);
+  assert.ok(sent[0].body.startsWith(confirmed.notification!.body));
+  assert.equal(storage.getTask(memo.name)?.state, "completed");
+  assert.deepEqual(logs, ["delivery_retry", "delivered"]);
+  assert.equal(storage.dueDeliveries(Date.now() + 120_000).length, 1);
+  assert.equal(storage.claimDue(Date.now() + 100 * DAY_MS), undefined);
+});
+
+test("撤销后重新验证的交付使用新评论 ID；新正文不继承旧修订故障退避", (t) => {
+  const storage = database();
+  t.after(() => storage.close());
+  storage.completeRun(storage.claimDue(1000)!.id, confirmed, [page], 1000);
+  const oldIds = new Set(
+    storage.dueDeliveries(1000).map((delivery) => delivery.id),
+  );
+  storage.observe({ ...memo, content: `${memo.content} 谢谢` }, 2000);
+  assert.equal(storage.dueDeliveries(2000).length, 0);
+  storage.completeRun(
+    storage.claimDue(2000)!.id,
+    {
+      ...confirmed,
+      goalChange: "same",
+      evidence: [{ snapshotId: "revalidated", quote: "现可购买" }],
+    },
+    [{ ...page, id: "revalidated" }],
+    2000,
+  );
+  const renewed = storage.dueDeliveries(2000);
+  assert.equal(renewed.length, 2);
+  assert.ok(renewed.every((delivery) => !oldIds.has(delivery.id)));
+  storage.observe({ ...memo, content: `${memo.content} 改为新品` }, 3000);
+  for (let index = 0; index < 3; index++) {
+    const now = 3000 + index * 1000;
+    storage.failRun(storage.claimDue(now)!.id, "model", now, now + 1000);
+  }
+  assert.equal(storage.failureCount(memo.name), 3);
+  storage.observe({ ...memo, content: `${memo.content} 再修订` }, 6000);
+  assert.equal(storage.failureCount(memo.name), 0);
+});
+
+test("真实 HTTP 契约：评论指定 ID、409 核对、仅维护自有评论；Gotify JSON 标题正文与密钥隔离", async (t) => {
+  const id = `rml-${"a".repeat(32)}`;
+  let comment: Memo = {
+    ...memo,
+    name: `memos/${id}`,
+    creator: scope.robot,
+    content: "机器人结论",
+    parent: memo.name,
+  };
+  let posted = 0;
+  let gotifyBody: unknown;
+  let gotifyStatus = 200;
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url!, "http://fixture.test");
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = chunks.length
+      ? JSON.parse(Buffer.concat(chunks).toString())
+      : undefined;
+    res.setHeader("Content-Type", "application/json");
+    if (url.pathname === "/message") {
+      assert.equal(req.headers["x-gotify-key"], "gotify-secret");
+      assert.equal(req.headers.authorization, undefined);
+      gotifyBody = body;
+      res.statusCode = gotifyStatus;
+      res.end(
+        JSON.stringify(
+          gotifyStatus === 200
+            ? { id: 123 }
+            : { error: `gotify-secret ${base}` },
+        ),
+      );
+    } else {
+      assert.equal(req.headers.authorization, "Bearer memos-secret");
+      if (req.method === "POST") {
+        assert.equal(url.pathname, "/api/memos/product/comments");
+        assert.equal(url.searchParams.get("commentId"), id);
+        assert.deepEqual(body, {
+          content: comment.content,
+          space: memo.space,
+          visibility: memo.visibility,
+        });
+        posted++;
+        res.statusCode = posted === 1 ? 200 : 409;
+        res.end(JSON.stringify({ ...comment, parent: undefined }));
+      } else if (req.method === "PATCH") {
+        assert.equal(url.searchParams.get("updateMask"), "space,visibility");
+        comment = { ...comment, ...body };
+        res.end(JSON.stringify(comment));
+      } else if (url.pathname.endsWith("/comments")) {
+        res.end(JSON.stringify({ comments: [comment] }));
+      } else res.end(JSON.stringify(comment));
+    }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const memos = new MemosClient(base, "memos-secret");
+  const gotify = new GotifyClient(base, "gotify-secret");
+  assert.equal(
+    (await memos.createComment(scope, memo, id, comment.content)).parent,
+    memo.name,
+  );
+  assert.equal(
+    (await memos.createComment(scope, memo, id, comment.content)).name,
+    comment.name,
+  );
+  assert.equal((await memos.listComments(scope, memo)).length, 1);
+  assert.equal(
+    (await memos.setCommentPermissions(scope, comment, scope.space, "PRIVATE"))
+      .visibility,
+    "PRIVATE",
+  );
+  await assert.rejects(
+    memos.setCommentPermissions(
+      scope,
+      { ...comment, creator: scope.author },
+      scope.space,
+      "PUBLIC",
+    ),
+    /自有评论/,
+  );
+  assert.equal(await gotify.send("模型标题", "模型正文"), "123");
+  assert.deepEqual(gotifyBody, {
+    title: "模型标题",
+    message: "模型正文",
+    priority: 5,
+  });
+  gotifyStatus = 403;
+  await assert.rejects(
+    gotify.send("模型标题", "模型正文"),
+    (error: unknown) => {
+      assert.ok(error instanceof GotifyError);
+      assert.equal(error.status, 403);
+      assert.ok(
+        !String(error).includes(base) &&
+          !String(error).includes("gotify-secret"),
+      );
+      assert.equal(error.cause, undefined);
+      return true;
+    },
+  );
+});
+
+test("测试开关只在显式启用时允许私网 HTTP 并将检查下限降至十分钟", async (t) => {
+  const runtime = new URL("../src/browser/policy.js", import.meta.url).href;
+  const scheduler = new URL("../src/scheduler.js", import.meta.url).href;
+  const script = `import assert from 'node:assert/strict'; process.argv.push('--test-mode');
+    const {extractSources,assertAllowedUrl}=await import(${JSON.stringify(runtime)});
+    const {nextCheckAt}=await import(${JSON.stringify(scheduler)});
+    assert.equal(nextCheckAt({intervalDays:0,reason:'test'},1000),601000);
+    const sources=extractSources('http://127.0.0.1:9876/test');
+    assert.deepEqual(sources.hostnames,['127.0.0.1']);
+    assert.ok(assertAllowedUrl(sources.urls[0],new Set(sources.hostnames)));
+    assert.throws(()=>assertAllowedUrl('http://127.0.0.2:9876/test',new Set(sources.hostnames)));
+    assert.equal(extractSources('http://user:secret@127.0.0.1/test').urls.length,0);`;
+  await promisify(execFile)(
+    process.execPath,
+    ["--input-type=module", "-e", script],
+    { env: { PATH: process.env.PATH } },
+  );
+  const directory = mkdtempSync(join(tmpdir(), "rml-test-mode-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const path = join(directory, "tracker.sqlite");
+  const temporaryMemo = {
+    ...memo,
+    content: "#track http://127.0.0.1:9876/test",
+  };
+  const storageUrl = new URL("../src/storage.js", import.meta.url).href;
+  await promisify(execFile)(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `
+    process.argv.push('--test-mode');
+    const {Storage}=await import(${JSON.stringify(storageUrl)});
+    const storage=new Storage(${JSON.stringify(path)});
+    storage.bindScope(${JSON.stringify(scope)});
+    storage.applySnapshot([${JSON.stringify(temporaryMemo)}],1000);
+    storage.scheduleRun(storage.claimDue(1000).id,{intervalDays:0,reason:'联调'},1000);
+    storage.close();
+  `,
+    ],
+    { env: { PATH: process.env.PATH } },
+  );
+  const restored = new Storage(path);
+  t.after(() => restored.close());
+  assert.equal(restored.getTask(memo.name)?.nextCheckAt, 1000 + DAY_MS);
+  restored.applySnapshot([temporaryMemo], 2000);
+  assert.deepEqual(restored.getTask(memo.name)?.urls, []);
+  assert.equal(restored.getTask(memo.name)?.revision, 2);
+  assert.equal(restored.getTask(memo.name)?.state, "awaiting");
+});

@@ -1,0 +1,221 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer, type IncomingMessage } from "node:http";
+import type { AddressInfo } from "node:net";
+import { test, type TestContext } from "node:test";
+import {
+  MemosClient,
+  MemosError,
+  type TrackingScope,
+} from "../src/memos/client.ts";
+
+const scope: TrackingScope = {
+  space: "spaces/track",
+  author: "users/owner",
+  robot: "users/bot",
+};
+const task = {
+  name: "memos/product",
+  creator: scope.author,
+  space: scope.space,
+  content: "#track 等正式发售 https://example.com/product",
+  visibility: "SPACE",
+  state: "NORMAL",
+  tags: ["track"],
+};
+
+type Reply = {
+  body?: unknown;
+  status?: number;
+  headers?: Record<string, string>;
+};
+async function fixture(
+  t: TestContext,
+  handler: (url: URL, req: IncomingMessage) => Reply,
+) {
+  const requests: URL[] = [];
+  const server = createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://fixture.test");
+    requests.push(url);
+    const result = handler(url, req);
+    res.writeHead(result.status ?? 200, {
+      "content-type": "application/json",
+      ...result.headers,
+    });
+    res.end(JSON.stringify(result.body ?? {}));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve())),
+    );
+  });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  return { client: new MemosClient(base, "test-secret"), requests, base };
+}
+
+function identity(url: URL): Reply {
+  if (url.pathname === "/api/auth/me")
+    return {
+      body: { user: { name: scope.robot, role: "USER", state: "NORMAL" } },
+    };
+  if (url.pathname === "/api/spaces")
+    return {
+      body: { spaces: [{ name: scope.space, currentUserRole: "USER" }] },
+    };
+  if (url.pathname === "/api/spaces/track/members")
+    return {
+      body: {
+        spaceMembers: [
+          { user: scope.robot, role: "USER" },
+          { user: scope.author, role: "ADMIN" },
+        ],
+      },
+    };
+  throw new Error("意外请求");
+}
+
+test("通过机器人身份、Space 和成员确定范围，不请求任何笔记", async (t) => {
+  const { client, requests } = await fixture(t, (url, req) => {
+    assert.equal(req.headers.authorization, "Bearer test-secret");
+    return identity(url);
+  });
+  assert.deepEqual(await client.discoverScope(), scope);
+  assert.deepEqual(
+    requests.map((url) => url.pathname),
+    ["/api/auth/me", "/api/spaces", "/api/spaces/track/members"],
+  );
+});
+
+test("多 Space、多作者、管理员机器人和缺少成员身份时不猜测范围", async (t) => {
+  for (const kind of ["spaces", "authors", "admin", "membership"]) {
+    const { client } = await fixture(t, (url) => {
+      if (kind === "spaces" && url.pathname === "/api/spaces")
+        return { body: { spaces: [{}, {}] } };
+      if (kind === "authors" && url.pathname.endsWith("/members"))
+        return {
+          body: {
+            spaceMembers: [
+              { user: scope.robot, role: "USER" },
+              { user: scope.author },
+              { user: "users/other" },
+            ],
+          },
+        };
+      if (kind === "admin" && url.pathname === "/api/auth/me")
+        return {
+          body: { user: { name: scope.robot, role: "ADMIN", state: "NORMAL" } },
+        };
+      if (kind === "membership" && url.pathname.endsWith("/members"))
+        return { body: { spaceMembers: [{ user: scope.author }] } };
+      return identity(url);
+    });
+    await assert.rejects(client.discoverScope(), /用户指定|普通账户|成员身份/);
+  }
+});
+
+test("每页均发送受限过滤；完整分页后才返回有效任务", async (t) => {
+  const { client, requests } = await fixture(t, (url) => {
+    assert.equal(url.pathname, "/api/memos");
+    assert.equal(
+      url.searchParams.get("filter"),
+      'space == "spaces/track" && creator == "users/owner" && "track" in tags',
+    );
+    assert.equal(url.searchParams.get("state"), "NORMAL");
+    if (!url.searchParams.get("pageToken"))
+      return { body: { memos: [task], nextPageToken: "next-page" } };
+    assert.equal(url.searchParams.get("pageToken"), "next-page");
+    return {
+      body: {
+        memos: [
+          { ...task, name: "memos/comment", parent: task.name },
+          { ...task, name: "memos/other-space", space: "spaces/other" },
+          { ...task, name: "memos/other-author", creator: "users/other" },
+          {
+            ...task,
+            name: "memos/hierarchical-tag",
+            content: "#track/sub 等正式发售 https://example.com/product",
+            tags: ["track", "track/sub"],
+          },
+          { ...task, name: "memos/unrelated-tag", tags: ["tracking"] },
+          { ...task, name: "memos/archived", state: "ARCHIVED" },
+          { ...task, name: "memos/private", visibility: "PRIVATE" },
+          { ...task, name: "memos/protected", visibility: "PROTECTED" },
+          { ...task, name: "memos/public", visibility: "PUBLIC" },
+        ],
+      },
+    };
+  });
+  assert.deepEqual(
+    (await client.listTasks(scope)).map((memo) => memo.name),
+    [task.name, "memos/hierarchical-tag", "memos/protected", "memos/public"],
+  );
+  assert.equal(requests.length, 2);
+});
+
+test("后续分页失败、重复游标及畸形结果不返回不完整任务集合", async (t) => {
+  for (const kind of ["failure", "loop", "malformed"]) {
+    const { client } = await fixture(t, (url) => {
+      if (kind === "malformed")
+        return { body: { memos: [{ ...task, parent: false }] } };
+      if (!url.searchParams.get("pageToken"))
+        return { body: { memos: [task], nextPageToken: "cursor" } };
+      if (kind === "failure") return { status: 503 };
+      return { body: { memos: [], nextPageToken: "cursor" } };
+    });
+    await assert.rejects(client.listTasks(scope), /503|游标重复|字段无效/);
+  }
+});
+
+test("重读任务核对当前控制字段，不把已撤销任务当作有效授权", async (t) => {
+  let current = task;
+  const { client } = await fixture(t, (url) => {
+    assert.equal(url.pathname, "/api/memos/product");
+    return { body: current };
+  });
+  assert.equal((await client.getTask(scope, task.name))?.content, task.content);
+  current = { ...task, tags: [] };
+  assert.equal(await client.getTask(scope, task.name), undefined);
+  current = { ...task, name: "memos/wrong" };
+  await assert.rejects(client.getTask(scope, task.name), /其他笔记/);
+});
+
+test("阻止资源路径注入与重定向，错误不携带服务地址、凭据或响应正文", async (t) => {
+  const { client, requests, base } = await fixture(t, () => ({
+    status: 302,
+    headers: { location: "http://untrusted.invalid/" },
+    body: { secret: "test-secret" },
+  }));
+  await assert.rejects(
+    client.getTask(scope, "memos/../../auth/me"),
+    /资源标识无效/,
+  );
+  assert.equal(requests.length, 0);
+  await assert.rejects(client.listTasks(scope), (error: unknown) => {
+    assert.ok(error instanceof MemosError);
+    assert.ok(!String(error).includes(base));
+    assert.ok(!String(error).includes("test-secret"));
+    assert.ok(!String(error).includes("untrusted.invalid"));
+    assert.equal(error.cause, undefined);
+    return true;
+  });
+  assert.equal(requests.length, 1);
+});
+
+test("Memos 认证失败保留状态码，取消保持 AbortError", async (t) => {
+  const { client } = await fixture(t, () => ({
+    status: 401,
+    body: { detail: "test-secret" },
+  }));
+  await assert.rejects(
+    client.discoverScope(),
+    (error: unknown) => error instanceof MemosError && error.status === 401,
+  );
+  const controller = new AbortController();
+  controller.abort();
+  await assert.rejects(client.listTasks(scope, controller.signal), {
+    name: "AbortError",
+  });
+});

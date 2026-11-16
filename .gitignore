@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.test-build/
+data/
+.env
+.env.*
+!.env.example
+*.log
+lightpanda-x86_64-linux
+dev/data/

@@ -1,0 +1,74 @@
+# Remind Me Later
+
+按照 [SPEC.md](SPEC.md) 开发的长期事件追踪服务：读取 Memos 中的 `#track` 笔记，由模型通过 Lightpanda 调查，按每条任务自己的计划复查，在目标有证据确认后发送 Memos 评论和 Gotify。
+
+每条笔记每轮检查使用独立 Agent 和独立浏览器会话，跨轮记忆保存在该任务的 SQLite 记录中。标签沿用 Memos API 语义，接受 `#track` 及其层级标签。只处理唯一绑定 Track Space 和作者的有效顶层笔记。
+
+## 开发与运行
+
+需要 Node.js 24、pnpm 12.21.0。统一使用 `tsc` 编译后执行 JavaScript。
+本地 Memos 和浏览器开发环境保留在 [dev/docker-compose.yml](dev/docker-compose.yml)；正式部署使用 Containerfile 和 Quadlet。
+
+```sh
+pnpm install --frozen-lockfile
+pnpm check
+pnpm test
+pnpm lint
+pnpm build
+```
+
+按 [.env.example](.env.example) 配置 Memos、Gotify 和模型。模型仅需 `OPENAI_BASE_URL`、`OPENAI_MODEL`、`OPENAI_REASONING_LEVEL`、`OPENAI_API_KEY` 四个变量，使用 Responses API。reasoning 字符串原样传给上游；限额由网关负责。环境变量在启动时加载，修改 `.env` 后需要重启服务。Gotify 配置基础地址，程序自动追加 `/message`。
+
+在另一个终端启动已准备好的浏览器，不加载应用凭据：
+
+```sh
+env -i PATH=/usr/bin:/bin ./lightpanda-x86_64-linux mcp \
+  --host 127.0.0.1 --port 8000 --block-private-networks
+```
+
+然后启动服务：
+
+```sh
+pnpm start
+```
+
+浏览器默认端点为 `http://127.0.0.1:8000/mcp`，可用 `LIGHTPANDA_MCP_URL` 指定其他受信端点。服务没有业务 HTTP 端口。首次启动发现并持久绑定机器人、Space 和作者；无法唯一确定时拒绝猜测，后续也不自动改选。
+
+启动完整同步，之后每小时同步正文和评论。每秒扫描 SQLite 到期时间，单次只执行一条调查；执行及投递前重新读取任务。模型决定后续检查周期，程序限制在 1–30 天。失败使用一分钟起、最多一小时的退避，独立于业务周期。缺来源直接评论请求补充，不调用模型。
+
+Gotify 的标题和正文由模型在确认结果的 `notification: {title, body}` 中撰写，程序校验证据后投递，并补充任务链接。未确认目标不会发送 Gotify。事件、完成状态和两路发送记录原子保存；评论与 Gotify 各自重试，不因投递失败重复调查。评论指定稳定 ID，Gotify 仍有成功后记账前崩溃可能重复的窗口。
+
+数据保存在 `data/tracker.sqlite`，页面正文也保存在 SQLite。SIGINT/SIGTERM 会停止领取、取消在途调用并释放浏览器会话。重启先重新确认权限，再恢复任务；只运行一个服务实例。
+
+## 临时私网联调
+
+用户授权的临时例外必须显式启用：
+
+```sh
+# 测试浏览器：不传 --block-private-networks，仍不继承应用凭据。
+env -i PATH=/usr/bin:/bin ./lightpanda-x86_64-linux mcp \
+  --host 127.0.0.1 --port 8000
+
+pnpm start -- --test-mode
+```
+
+此模式允许正文 HTTP、IP 和非默认端口链接，仍拒绝凭据 URL、逐次校验精确主机名，且每条任务会话独立。检查下限临时为十分钟，上限仍三十天，实际间隔由模型决定；不快进时钟。
+
+恢复正常运行时，应用去掉 `--test-mode`，浏览器恢复 `--block-private-networks`。启动时已有短间隔计划会按上次成功检查重新收敛到当前下限，来源也会在重读时按当前模式重新验证。测试期间浏览器可访问私网，只应用于这次已授权联调。
+
+## 验证与预览
+
+```sh
+pnpm test:integration
+pnpm model:check -- memos/笔记UID
+```
+
+普通测试只访问临时 SQLite 和本机协议服务，不调用真实模型或业务服务。它们包含真实服务入口的本机端到端测试，覆盖模型工具循环、证据、完成事务、双路交付和重启去重。
+
+集成测试需要真实浏览器和 Memos；会创建少量明确标记的机器人自有样本，结束后仅清理本次数据，不发送 Gotify。正式作者筛选不放宽。单任务预览只读 Memos，输出结构化结果与快照元数据，不保存计划、不发送评论或通知。预览同样可传 `--test-mode`。
+
+测试与尚未验证的边界见 [开发说明](docs/development.md)，容器与 Quadlet 使用方式见 [部署说明](docs/deployment.md)。rootless Podman 的实际构建、资源和恢复验收由用户在沙箱外执行。
+
+## 凭据
+
+服务连接信息和密钥仅通过环境变量使用。`.env`、数据和编译产物均不提交。不要把实际服务地址、Token 或 `.env` 内容放入代码、文档、日志、模型输入、浏览器环境或镜像。

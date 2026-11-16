@@ -1,0 +1,6 @@
+[Container]
+Image=docker.io/lightpanda/browser:latest
+AutoUpdate=registry
+Pod=remind-me-later.pod
+Exec=/bin/lightpanda mcp --host 127.0.0.1 --port 8000 --block-private-networks
+Memory=512m

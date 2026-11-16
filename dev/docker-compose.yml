@@ -1,0 +1,24 @@
+services:
+  lightpanda:
+    image: lightpanda/browser:latest
+    pull_policy: always
+    command:
+      - /bin/lightpanda
+      - mcp
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --block-private-networks
+    ports:
+      - "127.0.0.1:8000:8000"
+  memos:
+    image: neosmemo/memos:stable
+    ports:
+      - "5230:5230"
+    volumes:
+      - ./data:/var/opt/memos
+    environment:
+      MEMOS_PORT: 5230
+      MEMOS_DRIVER: sqlite
+      MEMOS_INSTANCE_URL: http://memos.localhost
