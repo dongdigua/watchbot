@@ -58,7 +58,8 @@ function readMemo(value: unknown): Memo {
       memo.space === undefined || memo.space === ""
         ? ""
         : resource(memo.space, "spaces"),
-    content: text(memo.content),
+    // Memos 非 Markdown 模式会把纯文本链接存成 https\://，读入时还原以便解析。
+    content: text(memo.content).replace(/(https?)\\+:\/\//gi, "$1://"),
     visibility: text(memo.visibility),
     state: text(memo.state),
     tags: tags.map(text),

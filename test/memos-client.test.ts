@@ -182,6 +182,16 @@ test("重读任务核对当前控制字段，不把已撤销任务当作有效�
   await assert.rejects(client.getTask(scope, task.name), /其他笔记/);
 });
 
+test("读取时还原 Memos 纯文本模式在链接冒号前加的反斜杠", async (t) => {
+  const { client } = await fixture(t, () => ({
+    body: {
+      ...task,
+      content: "#track 等正式发售 https\\://example.com/product",
+    },
+  }));
+  assert.equal((await client.getTask(scope, task.name))?.content, task.content);
+});
+
 test("阻止资源路径注入与重定向，错误不携带服务地址、凭据或响应正文", async (t) => {
   const { client, requests, base } = await fixture(t, () => ({
     status: 302,
