@@ -535,10 +535,9 @@ test("启动失败记录阶段和原因，不记录配置值或上游响应正�
           stderr: string;
         };
         assert.equal(failure.code, 1);
-        const entry = JSON.parse(failure.stdout.trim());
-        assert.equal(entry.event, "startup_failed");
-        assert.equal(entry.stage, scenario.stage);
-        assert.match(entry.reason, scenario.reason);
+        assert.match(failure.stdout, /^\S+ startup_failed /);
+        assert.ok(failure.stdout.includes(`stage="${scenario.stage}"`));
+        assert.match(failure.stdout, scenario.reason);
         const output = failure.stdout + failure.stderr;
         for (const secret of [
           base,

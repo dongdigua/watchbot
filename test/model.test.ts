@@ -440,11 +440,31 @@ test("伪造快照和改写引文被拒绝，模型可以在下一轮修正；�
       evidence: [{ snapshotId: snapshotId(payload), quote: "Official store" }],
     });
   });
-  const outcome = await investigate(f.config, context, f.endpoint, () => {});
+  const events: { event: string; details: Record<string, unknown> }[] = [];
+  const outcome = await investigate(
+    f.config,
+    context,
+    f.endpoint,
+    () => {},
+    undefined,
+    (event, details) => events.push({ event, details }),
+  );
   assert.equal(outcome.status, "submitted");
   if (outcome.status === "submitted")
     assert.equal(outcome.result.nextCheck?.intervalDays, 1);
   assert.equal(f.requests.length, 4);
+  const submissions = events.filter(
+    (entry) => entry.event === "result_submission",
+  );
+  assert.deepEqual(
+    submissions.map((entry) => entry.details.status),
+    ["rejected", "rejected", "accepted"],
+  );
+  assert.match(String(submissions[0].details.reason), /结果证据无效/);
+  assert.match(String(submissions[1].details.reason), /结果证据无效/);
+  assert.deepEqual(submissions[2].details, { status: "accepted" });
+  assert.ok(!JSON.stringify(events).includes("submit_result"));
+  assert.ok(!JSON.stringify(events).includes("Fabricated quote"));
 });
 
 test("工具参数走框架原生 Schema；无效参数和越权导航不发给浏览器", async (t) => {
@@ -678,12 +698,15 @@ test("完整常驻入口：模型、浏览器、事务、评论和 Gotify；重�
     t,
     (payload, index) =>
       index === 0
-        ? { calls: readCalls }
+        ? {
+            calls: readCalls,
+            text: `先读取页面。调试回显 ${f.base} test-model-key\n\n  \n\u001b[31m再检查购买状态。\u001b[0m`,
+          }
         : submit({
             ...uncertain,
             observation: "satisfied",
             nextCheck: null,
-            summary: "已开放购买",
+            summary: `已开放购买；调试回显 ${f.base} test-memos-key test-gotify-key`,
             notification: {
               title: "正式开售啦",
               body: "已开放购买，来源 https://redirect.example/product",
@@ -741,16 +764,11 @@ test("完整常驻入口：模型、浏览器、事务、评论和 Gotify；重�
         child.stdout.on("data", (chunk) => {
           output += chunk;
           for (const line of output.split("\n")) {
-            try {
-              const item = JSON.parse(line);
-              if (
-                item.event === event &&
-                (event !== "delivered" || item.channel === "gotify")
-              )
-                resolve();
-            } catch {
-              /* 日志可能按块拆开。 */
-            }
+            if (
+              new RegExp(`^\\S+ ${event}(?: |$)`).test(line) &&
+              (event !== "delivered" || line.includes('channel="gotify"'))
+            )
+              resolve();
           }
         });
       });
@@ -763,13 +781,56 @@ test("完整常驻入口：模型、浏览器、事务、评论和 Gotify；重�
     assert.ok(
       !output.includes("test-model-key") &&
         !output.includes("test-memos-key") &&
+        !output.includes("test-gotify-key") &&
         !output.includes(f.base),
     );
     assert.ok(!errors.includes("test-gotify-key"));
     return output;
   }
   const output = await runUntil("delivered");
-  assert.ok(output.includes('"observation":"satisfied"'));
+  assert.ok(output.includes('observation="satisfied"'));
+  const entries = output.split(/(?=^\d{4}-\d{2}-\d{2}T)/m);
+  const finished = entries.find((entry) =>
+    /^\S+ investigation_finished /.test(entry),
+  )!;
+  assert.match(finished, /\n {2}result.observation: satisfied\n/);
+  assert.match(finished, /\n {2}result.nextCheck: null\n/);
+  assert.match(finished, /"quote":"Available to buy now\."/);
+  assert.match(
+    finished,
+    /summary: 已开放购买；调试回显 \[REDACTED\] \[REDACTED\] \[REDACTED\]/,
+  );
+  const modelOutputs = entries.filter((entry) =>
+    /^\S+ model_output /.test(entry),
+  );
+  assert.equal(modelOutputs.length, 1);
+  for (const entry of modelOutputs) {
+    for (const key of ["task", "revision", "run"]) {
+      const identity = finished.match(
+        new RegExp(`\\b${key}=(?:"[^"]*"|\\S+)`),
+      )![0];
+      assert.ok(entry.includes(identity));
+    }
+  }
+  assert.match(
+    output,
+    /text: 先读取页面。调试回显 \[REDACTED\] \[REDACTED\]\n\s+再检查购买状态。/,
+  );
+  assert.ok(!output.includes("\u001b"));
+  assert.ok(!/\n[ \t]*\n/.test(output), "日志不应包含空白分隔行");
+  assert.ok(!/^\s+(?:content|type|id|name|arguments):/m.test(output));
+  assert.deepEqual(
+    Array.from(output.matchAll(/^\s+tool (\S+) /gm), (match) => match[1]),
+    ["goto", "markdown"],
+  );
+  assert.ok(!output.includes("tool submit_result"));
+  assert.match(output, /result_submission .*status="accepted"/);
+  assert.equal(output.match(/已开放购买；调试回显/g)?.length, 1);
+  assert.match(
+    output,
+    /tool goto \{"url":"https:\/\/example.com\/product"\}$/m,
+  );
+  assert.ok(!/\bcall_[\w-]+/.test(output), "日志不应包含 toolCall ID");
   assert.equal(f.comments.length, 1);
   assert.equal(f.comments[0].space, context.memo.space);
   assert.equal(f.comments[0].visibility, context.memo.visibility);

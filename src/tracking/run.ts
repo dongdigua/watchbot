@@ -1,5 +1,9 @@
 import { MIN_INTERVAL_DAYS, TEST_MODE } from "../runtime.ts";
-import { Agent, type AgentTool } from "@earendil-works/pi-agent-core";
+import {
+  Agent,
+  type AgentTool,
+  type AgentToolResult,
+} from "@earendil-works/pi-agent-core";
 import type { Model } from "@earendil-works/pi-ai";
 import { stream } from "@earendil-works/pi-ai/api/openai-responses";
 import { openBrowser } from "../browser/client.ts";
@@ -30,6 +34,7 @@ export async function investigate(
   browserEndpoint: URL,
   assertCurrent: () => void,
   signal?: AbortSignal,
+  onLog?: (event: string, details: Record<string, unknown>) => void,
 ): Promise<InvestigationOutcome> {
   let result: TrackingResult | undefined;
   let httpStatus: number | undefined;
@@ -148,6 +153,41 @@ export async function investigate(
         if (result) return { action: "end" };
       },
     });
+    if (onLog)
+      agent.subscribe((event) => {
+        if (
+          event.type === "tool_execution_end" &&
+          event.toolName === "submit_result"
+        ) {
+          const submission = event.result as AgentToolResult<unknown>;
+          onLog("result_submission", {
+            status: event.isError ? "rejected" : "accepted",
+            ...(event.isError
+              ? {
+                  reason: submission.content
+                    .filter((block) => block.type === "text")
+                    .map((block) => block.text)
+                    .join("\n"),
+                }
+              : {}),
+          });
+          return;
+        }
+        if (event.type !== "message_end" || event.message.role !== "assistant")
+          return;
+        const content: Record<string, unknown>[] = [];
+        for (const block of event.message.content) {
+          if (block.type === "text")
+            content.push({ type: "text", text: block.text });
+          else if (block.type === "toolCall" && block.name !== "submit_result")
+            content.push({
+              type: "toolCall",
+              name: block.name,
+              arguments: block.arguments,
+            });
+        }
+        if (content.length) onLog("model_output", { content });
+      });
     await agent.prompt(investigationInput(context, Date.now()));
     active();
     if (agent.state.errorMessage) failure = "request";

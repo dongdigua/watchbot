@@ -34,6 +34,8 @@ systemctl --user status remind-me-later-pod.service remind-me-later.service remi
 journalctl --user -u remind-me-later.service -f
 ```
 
+应用日志采用易读文本：首行显示时间、事件和任务/运行等摘要；模型文本保留非空正文行，工具调用及参数合并为一行，调查结果每个字段一行，不插入空白分隔行，可直接阅读，无需 `jq`。`model_output` 事件记录模型返回的普通文本和浏览工具调用参数；结果提交使用 `result_submission` 事件，只显示接受/拒绝状态和拒绝原因，不展开 `submit_result` 参数。完整结论仅在 `investigation_finished` 事件的 `result` 段记录一次，包含校验后的目标、结论、证据及下次检查理由，通过 `task`、`revision`、`run` 关联。工具调用记录表示模型的调用请求，不代表浏览器执行成功；页面正文仍保存在数据库快照中。配置中的服务地址和 API Key 会脱敏，但日志包含任务内容与模型结论，应按任务数据保护。
+
 Quadlet 在生成服务时应用 `[Install]`，不对生成的服务执行 `systemctl enable`。需要退出登录后长期运行时，由用户按宿主机策略配置 lingering。环境变量在应用启动时加载，修改环境文件后执行 `systemctl --user restart remind-me-later.service`。
 
 只运行一套使用该数据库的服务。首次身份发现不唯一、数据库绑定范围发生变化或配置无效时会启动失败，应处理原因，不能自动换作者或 Space。
