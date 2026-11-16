@@ -23,11 +23,9 @@ cp -n .env.example ~/remind-me-later/.env
 chmod 600 ~/remind-me-later/.env
 chmod 700 ~/remind-me-later ~/remind-me-later/data
 # 填写实际连接信息和密钥；Gotify 使用基础地址，不带 /message。
-# 应用镜像使用 UID/GID 1000，专用数据目录需对应 rootless 映射：
-podman unshare chown 1000:1000 ~/remind-me-later/data
 ```
 
-只对这个专用数据目录设置映射权限。宿主机需具备正常的 rootless 映射、DNS、正确时间及服务连通性；内部 HTTPS 使用正确 CA，不关闭证书校验。
+挂载选项 `:Z,U` 设置 SELinux 私有标签，并按容器用户递归调整宿主机数据目录及其内容的属主，无需手动 `chown`；仅用于应用专用数据目录。宿主机需具备正常的 rootless 映射、DNS、正确时间及服务连通性；内部 HTTPS 使用正确 CA，不关闭证书校验。
 
 ```sh
 systemctl --user daemon-reload

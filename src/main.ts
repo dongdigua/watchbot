@@ -13,19 +13,25 @@ function log(event: string, details: Record<string, unknown> = {}): void {
   );
 }
 
+let startupStage = "model_config";
+
 async function main(): Promise<void> {
   const model = loadModelConfig();
+  startupStage = "memos_config";
   const memos = new MemosClient(
     process.env.MEMOS_URL ?? "",
     process.env.MEMOS_API_KEY ?? "",
   );
+  startupStage = "gotify_config";
   const gotify = new GotifyClient(
     process.env.GOTIFY_URL ?? "",
     process.env.GOTIFY_API_KEY ?? "",
   );
+  startupStage = "browser_config";
   const endpoint = new URL(
     process.env.LIGHTPANDA_MCP_URL ?? "http://127.0.0.1:8000/mcp",
   );
+  startupStage = "storage";
   const storage = new Storage("data/tracker.sqlite");
   const controller = new AbortController();
   const { signal } = controller;
@@ -35,7 +41,9 @@ async function main(): Promise<void> {
   let timer: NodeJS.Timeout | undefined;
   const pending = new Set<Promise<void>>();
   try {
+    startupStage = "memos_scope";
     const scope = await memos.discoverScope(signal);
+    startupStage = "running";
     const sync = new MemosSync(storage, memos, scope);
     signal.addEventListener("abort", () => sync.cancelAll(), { once: true });
 
@@ -296,7 +304,11 @@ async function main(): Promise<void> {
 
 try {
   await main();
-} catch {
-  log("startup_failed");
+} catch (error) {
+  // 启动边界的错误消息不含配置值或响应正文；不记录原始 cause、URL input 或堆栈。
+  log("startup_failed", {
+    stage: startupStage,
+    reason: error instanceof Error ? error.message : "未知启动错误",
+  });
   process.exitCode = 1;
 }

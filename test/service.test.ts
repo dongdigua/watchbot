@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
@@ -451,6 +451,111 @@ test("真实 HTTP 契约：评论指定 ID、409 核对、仅维护自有评论�
       return true;
     },
   );
+});
+
+test("启动失败记录阶段和原因，不记录配置值或上游响应正文", async (t) => {
+  let status = 401;
+  const server = createServer((req, res) => {
+    res.setHeader("Content-Type", "application/json");
+    res.statusCode = status;
+    res.end(
+      JSON.stringify(
+        status !== 200
+          ? { error: "memos-secret upstream-secret" }
+          : req.url?.startsWith("/api/auth/me")
+            ? { user: { name: "users/bot", role: "USER", state: "NORMAL" } }
+            : { spaces: [] },
+      ),
+    );
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const env = {
+    PATH: process.env.PATH,
+    OPENAI_BASE_URL: "https://model.invalid",
+    OPENAI_MODEL: "test-model",
+    OPENAI_REASONING_LEVEL: "low",
+    OPENAI_API_KEY: "model-secret",
+    MEMOS_URL: base,
+    MEMOS_API_KEY: "memos-secret",
+    GOTIFY_URL: "https://gotify.invalid",
+    GOTIFY_API_KEY: "gotify-secret",
+  };
+  const cases = [
+    {
+      stage: "model_config",
+      env: { OPENAI_API_KEY: "" },
+      reason: /OPENAI_API_KEY/,
+    },
+    {
+      stage: "memos_config",
+      env: { MEMOS_URL: "https://user:memos-secret@memos.invalid" },
+      reason: /Memos 连接配置无效/,
+    },
+    {
+      stage: "gotify_config",
+      env: { GOTIFY_API_KEY: "" },
+      reason: /Gotify 连接配置无效/,
+    },
+    {
+      stage: "browser_config",
+      env: { LIGHTPANDA_MCP_URL: "invalid-browser-secret" },
+      reason: /Invalid URL/,
+    },
+    { stage: "storage", env: {}, reason: /EEXIST/ },
+    { stage: "memos_scope", env: {}, reason: /HTTP 401/ },
+    {
+      stage: "memos_scope",
+      env: {},
+      status: 200,
+      reason: /无法唯一确定 Track Space/,
+    },
+  ];
+  for (const scenario of cases) {
+    const directory = mkdtempSync(join(tmpdir(), "rml-startup-"));
+    t.after(() => rmSync(directory, { recursive: true, force: true }));
+    if (scenario.stage === "storage")
+      writeFileSync(join(directory, "data"), "not a directory");
+    status = scenario.status ?? 401;
+    await assert.rejects(
+      promisify(execFile)(
+        process.execPath,
+        [new URL("../src/main.js", import.meta.url).pathname],
+        { cwd: directory, env: { ...env, ...scenario.env }, timeout: 10_000 },
+      ),
+      (error: unknown) => {
+        const failure = error as Error & {
+          code: number;
+          stdout: string;
+          stderr: string;
+        };
+        assert.equal(failure.code, 1);
+        const entry = JSON.parse(failure.stdout.trim());
+        assert.equal(entry.event, "startup_failed");
+        assert.equal(entry.stage, scenario.stage);
+        assert.match(entry.reason, scenario.reason);
+        const output = failure.stdout + failure.stderr;
+        for (const secret of [
+          base,
+          "model.invalid",
+          "gotify.invalid",
+          "memos.invalid",
+          "memos-secret",
+          "model-secret",
+          "gotify-secret",
+          "upstream-secret",
+          "invalid-browser-secret",
+        ])
+          assert.ok(!output.includes(secret), `日志泄露 ${secret}`);
+        return true;
+      },
+    );
+  }
 });
 
 test("测试开关只在显式启用时允许私网 HTTP 并将检查下限降至十分钟", async (t) => {
