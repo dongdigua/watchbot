@@ -229,3 +229,24 @@ test("Memos 认证失败保留状态码，取消保持 AbortError", async (t) =>
     name: "AbortError",
   });
 });
+
+test("网络错误保留底层原因以便排查", async () => {
+  const original = globalThis.fetch;
+  globalThis.fetch = () =>
+    Promise.reject(
+      new TypeError("fetch failed", {
+        cause: new Error("connect ECONNREFUSED 127.0.0.1:5230"),
+      }),
+    );
+  try {
+    const client = new MemosClient("http://memos.test", "test-secret");
+    await assert.rejects(client.discoverScope(), (error: unknown) => {
+      assert.ok(error instanceof MemosError);
+      assert.match(error.message, /ECONNREFUSED/);
+      assert.equal(error.cause, undefined);
+      return true;
+    });
+  } finally {
+    globalThis.fetch = original;
+  }
+});

@@ -21,8 +21,12 @@ export interface Memo {
 export class MemosError extends Error {
   readonly status: number | undefined;
 
-  constructor(status?: number) {
-    super(status ? `Memos 请求失败（HTTP ${status}）` : "Memos 请求失败");
+  constructor(status?: number, detail?: string) {
+    super(
+      status
+        ? `Memos 请求失败（HTTP ${status}）`
+        : `Memos 请求失败${detail ? `：${detail}` : ""}`,
+    );
     this.status = status;
   }
 }
@@ -114,9 +118,14 @@ export class MemosClient {
         redirect: "error",
         signal,
       });
-    } catch {
+    } catch (error) {
       signal?.throwIfAborted();
-      throw new MemosError();
+      // fetch 只报 "fetch failed"，真实原因在 cause；只取原因文本，不附带地址和凭据。
+      const cause = error instanceof Error ? error.cause : undefined;
+      throw new MemosError(
+        undefined,
+        cause instanceof Error ? cause.message : "",
+      );
     }
     if (!response.ok) {
       await response.body?.cancel();
