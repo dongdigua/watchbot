@@ -500,6 +500,15 @@ export class Storage {
       .filter((memo) => memo.creator === this.#scope().robot);
   }
 
+  forgetOwnComment(task: string, name: string): void {
+    this.#db
+      .prepare(
+        `DELETE FROM comments WHERE task = ? AND name = ?
+      AND json_extract(memo, '$.creator') = ?`,
+      )
+      .run(task, name, this.#scope().robot);
+  }
+
   rememberOwnComment(task: string, memo: Memo): void {
     if (
       !this.getTask(task) ||

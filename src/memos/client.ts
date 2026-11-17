@@ -287,7 +287,7 @@ export class MemosClient {
     if (
       comment.creator !== scope.robot ||
       !comment.parent ||
-      !["PRIVATE", "SPACE", "PROTECTED", "PUBLIC"].includes(visibility)
+      !["SPACE", "PROTECTED", "PUBLIC"].includes(visibility)
     )
       throw new Error("仅允许维护机器人自有评论权限");
     // 入参来自存储已核对的机器人自有评论，直接 PATCH；只核对远端返回结果。

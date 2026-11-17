@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { createInterface } from "node:readline";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test } from "node:test";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { Storage } from "../src/storage.ts";
 import { DAY_MS } from "../src/scheduler.ts";
@@ -417,10 +418,22 @@ test("真实 HTTP 契约：评论指定 ID、409 核对、仅维护自有评论�
     comment.name,
   );
   assert.equal((await memos.listComments(scope, memo)).length, 1);
-  assert.equal(
-    (await memos.setCommentPermissions(scope, comment, scope.space, "PRIVATE"))
-      .visibility,
-    "PRIVATE",
+  for (const visibility of ["SPACE", "PROTECTED", "PUBLIC"]) {
+    assert.equal(
+      (
+        await memos.setCommentPermissions(
+          scope,
+          comment,
+          scope.space,
+          visibility,
+        )
+      ).visibility,
+      visibility,
+    );
+  }
+  await assert.rejects(
+    memos.setCommentPermissions(scope, comment, scope.space, "PRIVATE"),
+    /自有评论/,
   );
   await assert.rejects(
     memos.setCommentPermissions(
@@ -556,6 +569,303 @@ test("启动失败记录阶段和原因，不记录配置值或上游响应正�
     );
   }
 });
+
+test(
+  "同步失败保留评论权限并复用调查退避；仅按已确认有效笔记的实际差异同步权限",
+  { timeout: 30_000 },
+  async (t) => {
+    const directory = mkdtempSync(join(tmpdir(), "rml-sync-retry-"));
+    const tasks = [0, 1, 2].map((index) => ({
+      ...memo,
+      name: `memos/task-${index}`,
+    }));
+    const comments = tasks.flatMap((task, index) =>
+      [0, 1].map((number) => ({
+        ...task,
+        name: `memos/bot-${index}-${number}`,
+        parent: task.name,
+        creator: scope.robot,
+        content: "旧结论",
+        visibility: index === 2 && number === 1 ? "PRIVATE" : task.visibility,
+      })),
+    );
+    const storage = new Storage(join(directory, "data/tracker.sqlite"));
+    storage.bindScope(scope);
+    storage.applySnapshot(tasks, 1000);
+    for (const task of tasks) {
+      storage.completeRun(storage.claimDue(1000)!.id, waiting, [page], 1000);
+      for (const comment of comments.filter(
+        (item) => item.parent === task.name,
+      ))
+        storage.rememberOwnComment(task.name, comment);
+    }
+    for (const delivery of storage.dueDeliveries(1000))
+      storage.finishDelivery(delivery.id, "remote");
+    storage.close();
+
+    let syncStatus = 503;
+    let patchStatus = 503;
+    let memoStatus = 200;
+    let commentsStatus = 200;
+    let lists = 0;
+    let patches = 0;
+    const deletedTasks = new Set<string>();
+    const missingComments = new Set<string>();
+    const patchNames: string[] = [];
+    const originalVisibilities = comments.map((comment) => comment.visibility);
+    const server = createServer(async (req, res) => {
+      res.setHeader("Content-Type", "application/json");
+      const path = new URL(req.url!, "http://fixture.test").pathname;
+      let body: unknown;
+      if (req.method === "PATCH") {
+        patches++;
+        const name = path.slice(5);
+        patchNames.push(name);
+        res.statusCode = missingComments.has(name) ? 404 : patchStatus;
+        if (res.statusCode === 200) {
+          const chunks: Buffer[] = [];
+          for await (const chunk of req) chunks.push(chunk);
+          const update = JSON.parse(Buffer.concat(chunks).toString());
+          const comment = comments.find((item) => item.name === path.slice(5))!;
+          Object.assign(comment, update);
+          body = comment;
+        }
+      } else if (path === "/api/auth/me")
+        body = { user: { name: scope.robot, role: "USER", state: "NORMAL" } };
+      else if (path === "/api/spaces")
+        body = { spaces: [{ name: scope.space, currentUserRole: "USER" }] };
+      else if (path.endsWith("/members"))
+        body = {
+          spaceMembers: [scope.robot, scope.author].map((user) => ({
+            user,
+            role: "USER",
+          })),
+        };
+      else if (path === "/api/memos") {
+        lists++;
+        res.statusCode = syncStatus;
+        body = { memos: tasks.filter((task) => !deletedTasks.has(task.name)) };
+      } else if (path.endsWith("/comments")) {
+        res.statusCode = commentsStatus;
+        body = {
+          comments: comments.filter(
+            (item) =>
+              `/api/${item.parent}/comments` === path &&
+              !missingComments.has(item.name),
+          ),
+        };
+      } else {
+        if (path === `/api/${tasks[0].name}`) res.statusCode = memoStatus;
+        body = tasks.find((item) => `/api/${item.name}` === path);
+      }
+      res.end(
+        JSON.stringify(
+          res.statusCode === 200
+            ? body
+            : { error: "memos-secret upstream-secret" },
+        ),
+      );
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const preload = join(directory, "clock.mjs");
+    writeFileSync(
+      preload,
+      `import { mock } from 'node:test';
+mock.timers.enable({ apis: ['Date', 'setInterval'], now: 1000 });
+process.on('message', (milliseconds) => {
+  mock.timers.tick(milliseconds);
+  process.send('advanced');
+});`,
+    );
+    const child = spawn(
+      process.execPath,
+      [
+        "--import",
+        preload,
+        new URL("../src/main.js", import.meta.url).pathname,
+      ],
+      {
+        cwd: directory,
+        env: {
+          PATH: process.env.PATH,
+          OPENAI_BASE_URL: "https://model.invalid",
+          OPENAI_MODEL: "test-model",
+          OPENAI_REASONING_LEVEL: "low",
+          OPENAI_API_KEY: "model-secret",
+          MEMOS_URL: base,
+          MEMOS_API_KEY: "memos-secret",
+          GOTIFY_URL: "https://gotify.invalid",
+          GOTIFY_API_KEY: "gotify-secret",
+        },
+        stdio: ["ignore", "pipe", "pipe", "ipc"],
+      },
+    );
+    const exited = once(child, "exit");
+    assert.ok(child.stdout && child.stderr);
+    const lines = createInterface({ input: child.stdout });
+    const output: string[] = [];
+    lines.on("line", (line) => output.push(line));
+    let stderr = "";
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    t.after(async () => {
+      child.kill("SIGTERM");
+      if (child.connected) child.disconnect();
+      await exited;
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      rmSync(directory, { recursive: true, force: true });
+    });
+    async function logLine(event: string): Promise<string> {
+      for (;;) {
+        const line = output.find((item) => item.includes(` ${event}`));
+        if (line) {
+          output.splice(output.indexOf(line), 1);
+          return line;
+        }
+        await once(lines, "line");
+      }
+    }
+    async function advance(milliseconds: number): Promise<void> {
+      const advanced = once(child, "message");
+      child.send(milliseconds);
+      await advanced;
+    }
+    const first = await logLine("sync_retry");
+    await logLine("started");
+    assert.match(first, /failures=1 retryInMs=60000 httpStatus=503/);
+    assert.match(first, /error="Memos 请求失败（HTTP 503）"/);
+    assert.equal(patches, 0);
+    for (const [index, delay] of [
+      60_000, 120_000, 240_000, 480_000, 960_000, 1_920_000, 3_600_000,
+    ].entries()) {
+      const before = lists;
+      await advance(delay - 1000);
+      assert.equal(lists, before, "退避到期前不能重试同步");
+      await advance(1000);
+      const line = await logLine("sync_retry");
+      const nextDelay = Math.min(delay * 2, 3_600_000);
+      assert.ok(line.includes(`failures=${index + 2} retryInMs=${nextDelay}`));
+      assert.equal(lists, before + 1);
+      assert.equal(patches, 0, "列表失败不得修改任何已有评论权限");
+      assert.deepEqual(
+        comments.map((comment) => comment.visibility),
+        originalVisibilities,
+      );
+    }
+
+    // 成功重读后仅修复旧版本误设为 PRIVATE 的评论，其余评论无需 PATCH。
+    syncStatus = 200;
+    patchStatus = 200;
+    await advance(3_600_000);
+    await logLine("synced");
+    assert.deepEqual(patchNames, [comments[5].name]);
+    assert.ok(
+      comments.every((comment) => comment.visibility === memo.visibility),
+    );
+    await advance(3_600_000);
+    await logLine("synced");
+    assert.equal(patches, 1, "没有权限差异时不发送 PATCH");
+
+    syncStatus = 503;
+    await advance(3_600_000);
+    assert.match(await logLine("sync_retry"), /failures=1 retryInMs=60000/);
+    await advance(60_000);
+    assert.match(await logLine("sync_retry"), /failures=2 retryInMs=120000/);
+    assert.equal(patches, 1);
+
+    // 即使笔记可见性已变更，重读或评论列表失败时也不得用缓存改权限。
+    syncStatus = 200;
+    tasks[0].visibility = "PUBLIC";
+    commentsStatus = 503;
+    await advance(120_000);
+    assert.match(await logLine("sync_retry"), /failures=3 retryInMs=240000/);
+    assert.equal(patches, 1);
+    commentsStatus = 200;
+    memoStatus = 503;
+    await advance(240_000);
+    assert.match(await logLine("sync_retry"), /failures=4 retryInMs=480000/);
+    assert.equal(patches, 1);
+
+    for (const status of [403, 404]) {
+      memoStatus = status;
+      await advance(status === 403 ? 480_000 : 3_600_000);
+      assert.match(await logLine("synced"), /tasks=2/);
+      assert.equal(patches, 1, `${status} 停用任务不应修改评论权限`);
+    }
+    memoStatus = 200;
+    deletedTasks.add(tasks[0].name);
+    await advance(3_600_000);
+    assert.match(await logLine("synced"), /tasks=2/);
+    assert.equal(patches, 1, "列表中消失的任务不再维护评论权限");
+    assert.equal(comments[0].visibility, "SPACE");
+    assert.equal(comments[1].visibility, "SPACE");
+
+    // 有效任务的真实权限变化触发同步；PATCH 失败后不追加其他权限请求。
+    tasks[1].visibility = "PUBLIC";
+    tasks[2].visibility = "PROTECTED";
+    patchStatus = 503;
+    await advance(3_600_000);
+    assert.match(
+      await logLine("sync_retry"),
+      /failures=1 retryInMs=60000 httpStatus=503/,
+    );
+    assert.equal(patches, 2);
+    patchStatus = 200;
+    await advance(60_000);
+    await logLine("synced");
+    assert.ok(
+      comments.slice(2, 4).every((comment) => comment.visibility === "PUBLIC"),
+    );
+    assert.ok(
+      comments.slice(4).every((comment) => comment.visibility === "PROTECTED"),
+    );
+    const aligned = patches;
+    await advance(3_600_000);
+    await logLine("synced");
+    assert.equal(patches, aligned);
+
+    // 单条评论已删导致的 404 只清理本地缓存，不阻塞其他评论或后续同步。
+    missingComments.add(comments[2].name);
+    tasks[1].visibility = "PROTECTED";
+    await advance(3_600_000);
+    await logLine("synced");
+    assert.deepEqual(patchNames.slice(aligned), [
+      comments[2].name,
+      comments[3].name,
+    ]);
+    assert.equal(comments[3].visibility, "PROTECTED");
+    const afterDeletion = patches;
+    await advance(3_600_000);
+    await logLine("synced");
+    assert.equal(patches, afterDeletion);
+
+    // 403 不等于评论已删除，恢复后仍需同步该评论。
+    tasks[2].visibility = "SPACE";
+    patchStatus = 403;
+    await advance(3_600_000);
+    assert.match(await logLine("sync_retry"), /httpStatus=403/);
+    assert.equal(patches, afterDeletion + 1);
+    patchStatus = 200;
+    await advance(60_000);
+    await logLine("synced");
+    assert.ok(
+      comments.slice(4).every((comment) => comment.visibility === "SPACE"),
+    );
+    const logs = [first, ...output, stderr].join("\n");
+    for (const secret of [
+      base,
+      "memos-secret",
+      "upstream-secret",
+      "model-secret",
+      "gotify-secret",
+    ])
+      assert.ok(!logs.includes(secret), `日志泄露 ${secret}`);
+  },
+);
 
 test("测试开关只在显式启用时允许私网 HTTP 并将检查下限降至十分钟", async (t) => {
   const runtime = new URL("../src/browser/policy.js", import.meta.url).href;

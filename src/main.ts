@@ -1,6 +1,6 @@
 import { stripVTControlCharacters } from "node:util";
 import { loadModelConfig } from "./config.ts";
-import { MemosClient } from "./memos/client.ts";
+import { MemosClient, MemosError } from "./memos/client.ts";
 import { MemosSync } from "./memos/sync.ts";
 import { Storage, retryDelay, type Run, type Task } from "./storage.ts";
 import { investigate } from "./tracking/run.ts";
@@ -120,10 +120,11 @@ async function main(): Promise<void> {
     const sync = new MemosSync(storage, memos, scope);
     signal.addEventListener("abort", () => sync.cancelAll(), { once: true });
 
-    async function permissions(task: Task, readable: boolean): Promise<void> {
+    let syncFailures = 0;
+    async function permissions(task: Task): Promise<void> {
       for (const comment of storage.ownComments(task.name)) {
-        const visibility = readable ? task.memo.visibility : "PRIVATE";
-        const space = readable ? task.memo.space : comment.space;
+        const visibility = task.memo.visibility;
+        const space = task.memo.space;
         if (comment.visibility === visibility && comment.space === space)
           continue;
         try {
@@ -136,7 +137,10 @@ async function main(): Promise<void> {
           );
           storage.rememberOwnComment(task.name, updated);
         } catch (error) {
-          sync.suspend(task.name);
+          if (error instanceof MemosError && error.status === 404) {
+            storage.forgetOwnComment(task.name, comment.name);
+            continue;
+          }
           throw error;
         }
       }
@@ -154,22 +158,18 @@ async function main(): Promise<void> {
     async function prepareCurrent(name: string): Promise<Task | undefined> {
       try {
         let task = await sync.revalidate(name, Date.now(), signal);
-        if (!task) {
-          const old = storage.getTask(name);
-          if (old) await permissions(old, false);
-          return;
-        }
+        if (!task) return;
         const comments = await memos.listComments(scope, task.memo, signal);
         sync.comments(task, comments, Date.now());
         task = storage.getTask(name)!;
-        await permissions(task, true);
+        await permissions(task);
         return task;
       } catch (error) {
         const task = storage.getTask(name);
         if (task) {
           sync.suspend(name);
-          nextSync = Math.min(nextSync, Date.now() + 60_000);
-          await permissions(task, false);
+          if (syncFailures === 0)
+            nextSync = Math.min(nextSync, Date.now() + 60_000);
         }
         throw error;
       }
@@ -180,27 +180,23 @@ async function main(): Promise<void> {
       try {
         await serial(() => sync.poll(Date.now(), signal));
         for (const task of storage.listTasks()) {
-          if (task.state === "inactive")
-            await serial(() => permissions(task, false));
-          else await prepare(task.name);
+          if (task.state !== "inactive") await prepare(task.name);
         }
+        syncFailures = 0;
         nextSync = Date.now() + 60 * 60_000;
         log("synced", {
           tasks: storage.listTasks().filter((task) => task.state !== "inactive")
             .length,
         });
-      } catch {
-        for (const task of storage.listTasks()) {
-          if (!task.verified) {
-            try {
-              await serial(() => permissions(task, false));
-            } catch {
-              /* 下次同步重试收紧。 */
-            }
-          }
-        }
-        nextSync = Date.now() + 60_000;
-        log("sync_retry");
+      } catch (error) {
+        const retryInMs = retryDelay(syncFailures++);
+        nextSync = Date.now() + retryInMs;
+        log("sync_retry", {
+          failures: syncFailures,
+          retryInMs,
+          httpStatus: error instanceof MemosError ? error.status : undefined,
+          error: error instanceof Error ? error.message : "未知同步错误",
+        });
       }
     }
 
