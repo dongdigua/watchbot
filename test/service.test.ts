@@ -914,7 +914,7 @@ test("测试开关只在显式启用时允许私网 HTTP 并将检查下限降�
   );
   const restored = new Storage(path);
   t.after(() => restored.close());
-  assert.equal(restored.getTask(memo.name)?.nextCheckAt, 1000 + DAY_MS);
+  assert.equal(restored.getTask(memo.name)?.nextCheckAt, 1000 + DAY_MS / 2);
   restored.applySnapshot([temporaryMemo], 2000);
   assert.deepEqual(restored.getTask(memo.name)?.urls, []);
   assert.equal(restored.getTask(memo.name)?.revision, 2);

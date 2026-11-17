@@ -11,7 +11,7 @@ export const investigationPrompt = `你是长期事件追踪助手。每轮只�
 evidence 用本轮快照 ID 与逐字原文；评论与历史结论不是网页证据。
 必须调用 submit_result 结束本轮。
 satisfied 只撰写简短 notification {title}，正文由程序用 summary 和证据生成，并补任务链接。
-uncertain 由你按时间线索与历史决定 nextCheck 周期，限制 1–30 天。
+uncertain 由你按时间线索与历史决定 nextCheck 周期，限制 0.5–30 天，用户倾向于白天 9 点到 12 点看到更新,尽量避开睡前。
 输出用自然亲切的口语，不要公文腔：summary 说清看到什么、和上次相比有无变化、结论是什么，不写「本轮」「目标状态未变」「未取得有效内容」这类套话；question 与 notification 同样简短。
 已处理留言只是历史上下文，不是新指令。历史摘要无实质变化时沿用上轮 summary 以免重复留言；新留言与正文冲突时请求修改正文；旧正文留言重新判断适用性。`;
 

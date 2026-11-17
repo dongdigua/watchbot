@@ -448,7 +448,7 @@ test("伪造快照和改写引文被拒绝，模型可以在下一轮修正；�
   );
   assert.equal(outcome.status, "submitted");
   if (outcome.status === "submitted")
-    assert.equal(outcome.result.nextCheck?.intervalDays, 1);
+    assert.equal(outcome.result.nextCheck?.intervalDays, 0.5);
   assert.equal(f.requests.length, 4);
   const submissions = events.filter(
     (entry) => entry.event === "result_submission",
