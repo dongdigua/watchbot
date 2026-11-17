@@ -224,7 +224,6 @@ async function main(): Promise<void> {
                 : "请在笔记正文补充有效 HTTPS 来源链接，并说明何时算达成目标。",
               nextCheck: null,
               evidence: [],
-              timeClues: [],
             },
             [],
             Date.now(),

@@ -54,7 +54,6 @@ const uncertain: TrackingResult = {
   question: null,
   nextCheck: { intervalDays: 9, reason: "等候官方说明" },
   evidence: [],
-  timeClues: [],
 };
 
 async function fixture(
@@ -382,7 +381,6 @@ test("实际 Responses SSE 与 MCP 工具循环：透传 reasoning，校验本�
           observation: "satisfied",
           notification: {
             title: "模型撰写的标题",
-            body: "模型撰写的正文与来源 https://redirect.example/product",
           },
           nextCheck: null,
           summary: "已开放购买",
@@ -397,7 +395,6 @@ test("实际 Responses SSE 与 MCP 工具循环：透传 reasoning，校验本�
   assert.equal(outcome.result.observation, "satisfied");
   assert.deepEqual(outcome.result.notification, {
     title: "模型撰写的标题",
-    body: "模型撰写的正文与来源 https://redirect.example/product",
   });
   assert.equal(outcome.snapshots[0].url, "https://redirect.example/product");
   assert.ok(!("usage" in outcome));
@@ -709,7 +706,6 @@ test("完整常驻入口：模型、浏览器、事务、评论和 Gotify；重�
             summary: `已开放购买；调试回显 ${f.base} test-memos-key test-gotify-key`,
             notification: {
               title: "正式开售啦",
-              body: "已开放购买，来源 https://redirect.example/product",
             },
             evidence: [
               {
@@ -835,7 +831,11 @@ test("完整常驻入口：模型、浏览器、事务、评论和 Gotify；重�
   assert.equal(f.comments[0].space, context.memo.space);
   assert.equal(f.comments[0].visibility, context.memo.visibility);
   assert.equal(f.notifications[0].title, "正式开售啦");
-  assert.ok(f.notifications[0].message.startsWith("已开放购买，来源"));
+  assert.ok(f.notifications[0].message.startsWith("已开放购买；调试回显"));
+  assert.ok(
+    f.notifications[0].message.includes("https://redirect.example/product"),
+  );
+  assert.ok(f.notifications[0].message.includes("> Available to buy now."));
   assert.equal(f.requests.length, 2);
   assert.equal(f.deleted.length, 1);
   await runUntil("started");

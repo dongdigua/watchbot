@@ -264,8 +264,8 @@ export class Storage {
           : current.nextCheckAt,
         needsAnalysis
           ? sources.urls.length
-            ? "任务新增或修订，待理解目标"
-            : "缺少有效 HTTPS 来源，待补充"
+            ? "任务新增或修订，等我理解目标"
+            : "缺少有效 HTTPS 来源，等你补充"
           : current.scheduleReason,
       );
     if (changed) this.#cancelDeliveries(memo.name);
@@ -681,7 +681,7 @@ export class Storage {
           const page = snapshots.find(
             (snapshot) => snapshot.id === evidence.snapshotId,
           )!;
-          return `${page.url}\n> ${evidence.quote}\n抓取：${new Date(page.fetchedAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false })}（Asia/Shanghai）`;
+          return `${page.url}\n> ${evidence.quote}\nfetched: ${new Date(page.fetchedAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false })}`;
         })
         .join("\n\n");
       const description = `${result.summary}${references ? `\n\n${references}` : ""}`;
@@ -715,7 +715,10 @@ export class Storage {
           task,
           "gotify",
           `${eventId}:gotify`,
-          JSON.stringify(result.notification),
+          JSON.stringify({
+            title: result.notification!.title,
+            body: description,
+          }),
           now,
         );
       } else if (result.observation === "needs_input") {
@@ -739,7 +742,7 @@ export class Storage {
             task,
             "comment",
             `${task.name}:progress:${key}`,
-            `${newGoal ? `收到！目标：${result.goal}\n\n` : ""}${description}${plan}`,
+            `${newGoal ? `收到！${result.goal}\n\n` : ""}${description}${plan}`,
             now,
           );
         }

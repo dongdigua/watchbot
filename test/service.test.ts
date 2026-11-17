@@ -45,13 +45,12 @@ const page: PageSnapshot = {
 const waiting: TrackingResult = {
   goal: "正式发售",
   goalChange: "new",
-  observation: "not_satisfied",
+  observation: "uncertain",
   summary: "仍在等待",
   notification: null,
   question: null,
   nextCheck: { intervalDays: 2, reason: "等待官方更新" },
   evidence: [{ snapshotId: page.id, quote: "正式发售" }],
-  timeClues: [],
 };
 const confirmed: TrackingResult = {
   ...waiting,
@@ -60,7 +59,6 @@ const confirmed: TrackingResult = {
   nextCheck: null,
   notification: {
     title: "模型的标题",
-    body: "模型的正文：现可购买 https://example.com/product",
   },
 };
 
@@ -118,7 +116,10 @@ test("有效观察、证据、完成和双路发送原子保存；无变化不�
     deliveries.map((delivery) => delivery.channel),
     ["comment", "gotify"],
   );
-  assert.deepEqual(JSON.parse(deliveries[1].content), confirmed.notification);
+  assert.deepEqual(JSON.parse(deliveries[1].content), {
+    title: confirmed.notification!.title,
+    body: `${confirmed.summary}\n\n${page.url}\n> 现可购买\nfetched: ${new Date(page.fetchedAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false })}`,
+  });
   assert.equal(
     storage.context(storage.getTask(memo.name)!).previousGoal?.completed,
     true,
@@ -277,7 +278,7 @@ test("缺来源会被领取并进入待补充；作者留言按 UID、内容去�
   assert.ok(storage.claimDue(3000));
 });
 
-test("评论失败不阻塞 Gotify，重试不重新调查；title 和 body 来自模型", async (t) => {
+test("评论失败不阻塞 Gotify，重试不重新调查；标题来自模型，正文复用结论和证据", async (t) => {
   const storage = database();
   t.after(() => storage.close());
   storage.completeRun(storage.claimDue(1000)!.id, confirmed, [page], 1000);
@@ -307,7 +308,9 @@ test("评论失败不阻塞 Gotify，重试不重新调查；title 和 body 来�
   assert.equal(commentAttempts, 1);
   assert.equal(sent.length, 1);
   assert.equal(sent[0].title, confirmed.notification!.title);
-  assert.ok(sent[0].body.startsWith(confirmed.notification!.body));
+  assert.ok(sent[0].body.startsWith(`${confirmed.summary}\n\n${page.url}`));
+  assert.ok(sent[0].body.includes(`> ${confirmed.evidence[0].quote}`));
+  assert.ok(sent[0].body.endsWith("任务：https://memos.example/memos/product"));
   assert.equal(storage.getTask(memo.name)?.state, "completed");
   assert.deepEqual(logs, ["delivery_retry", "delivered"]);
   assert.equal(storage.dueDeliveries(Date.now() + 120_000).length, 1);

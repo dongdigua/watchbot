@@ -17,32 +17,22 @@ export const resultSchema = obj({
   goalChange: oneOf(["new", "same", "unclear"], {
     description: "是否明确更换历史目标；仅改措辞应为 same",
   }),
-  observation: oneOf([
-    "satisfied",
-    "not_satisfied",
-    "uncertain",
-    "needs_input",
-  ]),
+  observation: oneOf(["satisfied", "uncertain", "needs_input"]),
   summary: str({
     minLength: 1,
     description:
-      "一两句话给出本轮结论与关键变化；不复述用户条件、不描述抓取过程、不重复 URL/HTTP 状态/抓取时间（程序自动附证据）",
+      "一两句话给出本轮结论与关键变化；不复述用户条件、不描述抓取过程（程序会自动附证据）",
   }),
   notification: nullable(
     obj({
-      title: str({ minLength: 1, description: "Gotify 通知标题，由你撰写" }),
-      body: str({
-        minLength: 1,
-        description:
-          "Gotify 通知正文：发生了什么、为何满足用户条件及证据来源，由你撰写",
-      }),
+      title: str({ minLength: 1, description: "Gotify 通知标题" }),
     }),
   ),
   question: nullable(str({ minLength: 1 })),
   nextCheck: nullable(
     obj({
       intervalDays: num({
-        description: "下次常规检查间隔，建议 1–30 天；由服务强制限制",
+        description: "下次常规检查间隔，限制 1–30 天",
       }),
       reason: str({
         minLength: 1,
@@ -57,12 +47,6 @@ export const resultSchema = obj({
         minLength: 1,
         description: "逐字复制快照正文中的原文，不改写或省略拼接",
       }),
-    }),
-  ),
-  timeClues: arr(
-    str({
-      minLength: 1,
-      description: "区分预计时间、事件时间与页面更新时间；说明不确定性",
     }),
   ),
 });
@@ -90,22 +74,15 @@ export function validateResult(
     throw new Error("非待补充结果不应包含问题");
   }
   if (result.observation === "satisfied") {
-    if (!result.notification?.title.trim() || !result.notification.body.trim())
-      throw new Error("确认结果缺少 Gotify 标题或正文");
+    if (!result.notification?.title.trim())
+      throw new Error("确认结果缺少 Gotify 标题");
     if (!result.evidence.length || result.nextCheck !== null)
       throw new Error("确认事件必须有本轮证据，完成后不再安排检查");
   } else if (result.notification !== null) {
     throw new Error("未确认目标不能发送通知");
   }
   if (
-    (result.observation === "satisfied" ||
-      result.observation === "not_satisfied") &&
-    !result.evidence.length
-  )
-    throw new Error("观察缺少证据");
-  if (
-    (result.observation === "uncertain" ||
-      result.observation === "not_satisfied") &&
+    result.observation === "uncertain" &&
     (!result.nextCheck ||
       !Number.isFinite(result.nextCheck.intervalDays) ||
       !result.nextCheck.reason.trim())

@@ -88,7 +88,6 @@ test("原子领取最早到期任务且全局低并发；待补充任务先完�
       question: "请补充来源",
       nextCheck: null,
       evidence: [],
-      timeClues: [],
     },
     [],
     now - 1,
