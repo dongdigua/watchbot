@@ -69,6 +69,160 @@ function database() {
   return storage;
 }
 
+test("首次任务没有比较基线，不能跳过调查", (t) => {
+  const storage = database();
+  t.after(() => storage.close());
+  const task = storage.getTask(memo.name)!;
+  assert.equal(storage.context(task).previousInput, undefined);
+  const run = storage.claimDue(1000)!;
+  assert.throws(() => storage.skipRun(run.id, 1000), /已处理任务/);
+  storage.completeRun(run.id, waiting, [page], 1000);
+  assert.equal(
+    storage.context(storage.getTask(memo.name)!).previousInput?.body,
+    memo.content,
+  );
+});
+
+test("无关改动沿用原定时刻，不产生观察或新评论，已有交付不会丢失", (t) => {
+  const storage = database();
+  t.after(() => storage.close());
+  storage.completeRun(storage.claimDue(1000)!.id, waiting, [page], 1000);
+  const original = storage.getTask(memo.name)!;
+  const pending = storage.dueDeliveries(1000);
+  const history = storage.context(original).history;
+  const edited = { ...memo, content: `${memo.content} 谢谢` };
+  storage.observe(edited, 2000);
+  let task = storage.getTask(memo.name)!;
+  assert.equal(task.nextCheckAt, original.nextCheckAt);
+  assert.equal(task.scheduleReason, original.scheduleReason);
+  assert.deepEqual(storage.context(task).previousInput, {
+    body: memo.content,
+    authorComments: [],
+  });
+  assert.equal(storage.dueDeliveries(2000).length, 0);
+  storage.skipRun(storage.claimDue(2000)!.id, 2000);
+  task = storage.getTask(memo.name)!;
+  assert.equal(task.needsAnalysis, false);
+  assert.equal(task.nextCheckAt, original.nextCheckAt);
+  assert.deepEqual(storage.context(task).history, history);
+  assert.equal(storage.context(task).previousInput?.body, edited.content);
+  assert.deepEqual(
+    storage.dueDeliveries(2000).map((delivery) => delivery.id),
+    pending.map((delivery) => delivery.id),
+  );
+  assert.ok(
+    storage
+      .dueDeliveries(2000)
+      .every((delivery) => delivery.revision === task.revision),
+  );
+  const comment = {
+    ...memo,
+    name: "memos/thanks",
+    parent: memo.name,
+    content: "感谢",
+  };
+  storage.recordComments(task, [comment], 3000);
+  storage.skipRun(storage.claimDue(3000)!.id, 3000);
+  task = storage.getTask(memo.name)!;
+  assert.equal(task.nextCheckAt, original.nextCheckAt);
+  assert.equal(
+    storage.context(task).processedComments?.[comment.name],
+    task.revision,
+  );
+  assert.deepEqual(storage.context(task).previousInput?.authorComments, [
+    {
+      uid: comment.name,
+      content: comment.content,
+      updateTime: comment.updateTime,
+    },
+  ]);
+  assert.equal(storage.recordComments(task, [comment], 3001), false);
+  const changedComment = { ...comment, content: "辛苦了" };
+  storage.recordComments(task, [changedComment], 4000);
+  assert.equal(
+    storage.context(storage.getTask(memo.name)!).previousInput
+      ?.authorComments[0].content,
+    comment.content,
+  );
+  storage.skipRun(storage.claimDue(4000)!.id, 4000);
+  storage.recordComments(storage.getTask(memo.name)!, [], 5000);
+  assert.equal(
+    storage.context(storage.getTask(memo.name)!).previousInput
+      ?.authorComments[0].content,
+    changedComment.content,
+  );
+  storage.skipRun(storage.claimDue(5000)!.id, 5000);
+  assert.deepEqual(
+    storage.context(storage.getTask(memo.name)!).previousInput?.authorComments,
+    [],
+  );
+  assert.equal(storage.claimDue(original.nextCheckAt! - 1), undefined);
+  assert.ok(storage.claimDue(original.nextCheckAt!));
+});
+
+test("无关改动保持已完成或待补充状态，旧修订不能跳过，新目标仍正常调查", (t) => {
+  for (const result of [
+    confirmed,
+    {
+      ...waiting,
+      observation: "needs_input" as const,
+      question: "等哪款产品？",
+      nextCheck: null,
+    },
+  ]) {
+    const storage = database();
+    t.after(() => storage.close());
+    storage.completeRun(storage.claimDue(1000)!.id, result, [page], 1000);
+    const original = storage.getTask(memo.name)!;
+    storage.observe({ ...memo, content: `${memo.content} 谢谢` }, 2000);
+    const stale = storage.claimDue(2000)!;
+    const edited = { ...memo, content: `${memo.content} 多谢` };
+    storage.observe(edited, 3000);
+    assert.throws(() => storage.skipRun(stale.id, 3000), /修订已失效/);
+    storage.cancelRun(stale.id, 3000);
+    storage.skipRun(storage.claimDue(3000)!.id, 3000);
+    assert.equal(storage.getTask(memo.name)?.state, original.state);
+    assert.equal(storage.getTask(memo.name)?.nextCheckAt, null);
+    assert.equal(storage.claimDue(100 * DAY_MS), undefined);
+    storage.observe({ ...memo, content: `${memo.content} 改为等二代` }, 4000);
+    storage.completeRun(
+      storage.claimDue(4000)!.id,
+      { ...waiting, goal: "二代正式发售" },
+      [page],
+      4000,
+    );
+    assert.equal(storage.getTask(memo.name)?.state, "tracking");
+    assert.equal(
+      storage.context(storage.getTask(memo.name)!).previousGoal?.description,
+      "二代正式发售",
+    );
+  }
+});
+
+test("无关改动的比较基线与原计划跨重启保存，跳过不会推迟临近的检查", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "rml-review-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const path = join(directory, "tracker.sqlite");
+  const first = new Storage(path);
+  first.bindScope(scope);
+  first.applySnapshot([memo], 1000);
+  first.completeRun(first.claimDue(1000)!.id, waiting, [page], 1000);
+  const due = first.getTask(memo.name)!.nextCheckAt!;
+  const edited = { ...memo, content: `${memo.content} 谢谢` };
+  first.observe(edited, due - 1000);
+  first.skipRun(first.claimDue(due - 1000)!.id, due - 1000);
+  first.close();
+  const restored = new Storage(path);
+  t.after(() => restored.close());
+  restored.bindScope(scope);
+  restored.applySnapshot([edited], due - 500);
+  const task = restored.getTask(memo.name)!;
+  assert.equal(task.nextCheckAt, due);
+  assert.equal(restored.context(task).previousInput?.body, edited.content);
+  assert.equal(restored.claimDue(due - 1), undefined);
+  assert.ok(restored.claimDue(due));
+});
+
 test("有效观察、证据、完成和双路发送原子保存；无变化不刷评论", (t) => {
   const storage = database();
   t.after(() => storage.close());

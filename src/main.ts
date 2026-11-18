@@ -255,6 +255,17 @@ async function main(): Promise<void> {
         storage.saveSnapshots(run.id, outcome.snapshots);
         await prepare(task.name);
         execution.assertCurrent();
+        if (outcome.status === "skipped") {
+          storage.skipRun(run.id, Date.now());
+          log("investigation_skipped", {
+            task: task.name,
+            run: run.id,
+            reason: outcome.reason,
+            nextCheckAt: storage.getTask(task.name)!.nextCheckAt,
+            durationMs: Date.now() - started,
+          });
+          return;
+        }
         if (outcome.status !== "submitted") {
           log("investigation_failed", {
             task: task.name,

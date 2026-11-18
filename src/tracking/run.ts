@@ -1,3 +1,4 @@
+import { bool, obj, str } from "@earendil-works/pi-schema";
 import { MIN_INTERVAL_DAYS, TEST_MODE } from "../runtime.ts";
 import {
   Agent,
@@ -21,6 +22,7 @@ export type InvestigationOutcome = {
   snapshots: PageSnapshot[];
 } & (
   | { status: "submitted"; result: TrackingResult }
+  | { status: "skipped"; reason: string }
   | {
       status: "failed";
       reason: "request" | "cancelled" | "missing_result" | "browser_cleanup";
@@ -37,6 +39,14 @@ export async function investigate(
   onLog?: (event: string, details: Record<string, unknown>) => void,
 ): Promise<InvestigationOutcome> {
   let result: TrackingResult | undefined;
+  let skippedReason: string | undefined;
+  // shortcut: 旧任务缺少比较基线时先正常调查一次，需要免首次调查时再补迁移。
+  const reviewRequired = !!(
+    context.previousGoal &&
+    context.previousInput &&
+    context.canChangeGoal &&
+    (context.scheduledAt == null || context.scheduledAt > Date.now())
+  );
   let httpStatus: number | undefined;
   let snapshots: PageSnapshot[] = [];
   const model: Model<"openai-responses"> = {
@@ -99,8 +109,9 @@ export async function investigate(
         };
       },
     };
-    const tools: AgentTool[] = [finish];
-    if (sources.urls.length) {
+    let tools: AgentTool[] = [finish];
+    async function investigationTools(): Promise<AgentTool[]> {
+      if (!sources.urls.length) return [finish];
       browser = await openBrowser(
         browserEndpoint,
         new Set(sources.hostnames),
@@ -109,7 +120,47 @@ export async function investigate(
       );
       const adapter = browserTools(browser);
       snapshots = adapter.snapshots;
-      tools.unshift(...adapter.tools);
+      return [...adapter.tools, finish];
+    }
+    if (reviewRequired) {
+      const reviewSchema = obj({
+        investigate: bool({
+          description: "此改动是否需要在原计划之外立即调查",
+        }),
+        reason: str({ minLength: 1, description: "一句话说明判断依据" }),
+      });
+      let reviewed = false;
+      const review: AgentTool<typeof reviewSchema> = {
+        name: "review_change",
+        label: "判断改动是否需要提前调查",
+        description:
+          "比较 previousInput 与当前正文、原作者评论，判断是否需要计划外调查；无需调查则保持原目标、结论和检查时间并结束。",
+        parameters: reviewSchema,
+        execute: async (_id, decision) => {
+          active();
+          if (reviewed) throw new Error("本轮改动已经判断");
+          if (!decision.reason.trim()) throw new Error("判断依据不能为空");
+          if (decision.investigate) tools = await investigationTools();
+          else skippedReason = decision.reason;
+          reviewed = true;
+          onLog?.("change_review", decision);
+          return {
+            content: [
+              {
+                type: "text",
+                text: decision.investigate
+                  ? "需要提前调查，浏览工具现已开放，请继续并提交结果。"
+                  : "无需提前调查，保留原检查计划，本轮结束。",
+              },
+            ],
+            details: {},
+            terminate: !decision.investigate,
+          };
+        },
+      };
+      tools = [review];
+    } else {
+      tools = await investigationTools();
     }
     agent = new Agent({
       initialState: {
@@ -140,17 +191,20 @@ export async function investigate(
             return response;
           },
         }),
+      prepareNextTurnWithContext: async ({ context: current }) => ({
+        context: { ...current, tools },
+      }),
       prepareRequest: async () => {
         active();
       },
       beforeToolCall: async () => {
         active();
-        if (result)
+        if (result || skippedReason)
           return { block: true, reason: "本轮结果已经提交", terminate: true };
       },
       finishTurn: async () => {
         active();
-        if (result) return { action: "end" };
+        if (result || skippedReason) return { action: "end" };
       },
     });
     if (onLog)
@@ -191,7 +245,7 @@ export async function investigate(
     await agent.prompt(investigationInput(context, Date.now()));
     active();
     if (agent.state.errorMessage) failure = "request";
-    else if (!result) failure = "missing_result";
+    else if (!result && !skippedReason) failure = "missing_result";
   } catch {
     failure = signal?.aborted ? "cancelled" : "request";
   } finally {
@@ -205,6 +259,8 @@ export async function investigate(
       }
     }
   }
+  if (!failure && skippedReason)
+    return { status: "skipped", reason: skippedReason, snapshots };
   if (failure || !result)
     return {
       status: "failed",

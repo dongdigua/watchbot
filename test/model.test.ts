@@ -343,6 +343,140 @@ const readCalls = [
   { name: "markdown", args: {} },
 ];
 
+test("无关改动只判断一次，不连接浏览器，也不接受同批抓取或结果提交", async (t) => {
+  const f = await fixture(t, () => ({
+    calls: [
+      {
+        name: "review_change",
+        args: { investigate: false, reason: "只是道谢" },
+      },
+      ...readCalls,
+      { name: "submit_result", args: uncertain },
+    ],
+  }));
+  const outcome = await investigate(
+    f.config,
+    {
+      ...context,
+      previousGoal: { description: uncertain.goal, completed: false },
+      canChangeGoal: true,
+      scheduledAt: Date.now() + 86400000,
+      previousInput: { body: context.memo.content, authorComments: [] },
+      comments: [
+        {
+          ...context.memo,
+          name: "memos/thanks",
+          parent: context.memo.name,
+          content: "谢谢",
+        },
+      ],
+    },
+    new URL("http://127.0.0.1:1/mcp"),
+    () => {},
+  );
+  assert.deepEqual(outcome, {
+    status: "skipped",
+    reason: "只是道谢",
+    snapshots: [],
+  });
+  assert.equal(f.requests.length, 1);
+  assert.deepEqual(
+    (f.requests[0].tools as { name: string }[]).map((tool) => tool.name),
+    ["review_change"],
+  );
+  assert.equal(f.calls.length, 0);
+});
+
+test("相关改动先判断，再开放浏览工具沿用同一 agent 调查", async (t) => {
+  let reviewed = false;
+  const f = await fixture(
+    t,
+    (payload, index) => {
+      if (index === 0) {
+        assert.deepEqual(
+          (payload.tools as { name: string }[]).map((tool) => tool.name),
+          ["review_change"],
+        );
+        reviewed = true;
+        return {
+          calls: [
+            {
+              name: "review_change",
+              args: { investigate: true, reason: "用户要求立即复查" },
+            },
+          ],
+        };
+      }
+      if (index === 1) {
+        assert.ok(
+          (payload.tools as { name: string }[]).some(
+            (tool) => tool.name === "goto",
+          ),
+        );
+        return { calls: readCalls };
+      }
+      return submit({
+        ...uncertain,
+        goalChange: "same",
+        evidence: [
+          { snapshotId: snapshotId(payload), quote: "Available to buy now." },
+        ],
+      });
+    },
+    { onBrowser: () => assert.equal(reviewed, true) },
+  );
+  const outcome = await investigate(
+    f.config,
+    {
+      ...context,
+      previousGoal: { description: uncertain.goal, completed: false },
+      canChangeGoal: true,
+      previousInput: { body: context.memo.content, authorComments: [] },
+      scheduledAt: Date.now() + 86400000,
+    },
+    f.endpoint,
+    () => {},
+  );
+  assert.equal(outcome.status, "submitted");
+  assert.equal(f.requests.length, 3);
+  assert.equal(f.deleted.length, 1);
+});
+
+test("原检查时间已到时直接执行计划内调查；判断失败不开放浏览器", async (t) => {
+  const changed: InvestigationContext = {
+    ...context,
+    previousGoal: { description: uncertain.goal, completed: false },
+    canChangeGoal: true,
+    previousInput: { body: context.memo.content, authorComments: [] },
+    scheduledAt: Date.now() - 1000,
+  };
+  const due = await fixture(t, (payload) => {
+    assert.ok(
+      !(payload.tools as { name: string }[]).some(
+        (tool) => tool.name === "review_change",
+      ),
+    );
+    return submit({ ...uncertain, goalChange: "same" });
+  });
+  assert.equal(
+    (await investigate(due.config, changed, due.endpoint, () => {})).status,
+    "submitted",
+  );
+  const failed = await fixture(t, () => ({ status: 401 }));
+  const outcome = await investigate(
+    failed.config,
+    {
+      ...changed,
+      scheduledAt: Date.now() + 86400000,
+    },
+    new URL("http://127.0.0.1:1/mcp"),
+    () => {},
+  );
+  assert.equal(outcome.status, "failed");
+  assert.equal(failed.requests.length, 1);
+  assert.equal(failed.calls.length, 0);
+});
+
 test("四个模型环境变量足够；reasoning 任意字符串原样保留，非法连接配置不泄露值", () => {
   const env = {
     OPENAI_BASE_URL: "https://gateway.invalid/v1",
@@ -759,11 +893,24 @@ test("提交结果后的同批浏览调用也被阻止，不继续访问或额�
   assert.equal(f.calls.length, 0);
 });
 
-test("完整常驻入口：模型、浏览器、事务、评论和 Gotify；重启不重跑已完成事件", async (t) => {
+test("完整常驻入口：调查与交付可恢复；完成后无关评论只判断、不重抓或重发", async (t) => {
   const f = await fixture(
     t,
-    (payload, index) =>
-      index === 0
+    (payload, index) => {
+      if (
+        (payload.tools as { name: string }[]).some(
+          (tool) => tool.name === "review_change",
+        )
+      )
+        return {
+          calls: [
+            {
+              name: "review_change",
+              args: { investigate: false, reason: "只是道谢" },
+            },
+          ],
+        };
+      return index === 0
         ? {
             calls: readCalls,
             text: `先读取页面。调试回显 ${f.base} test-model-key\n\n  \n\u001b[31m再检查购买状态。\u001b[0m`,
@@ -782,7 +929,8 @@ test("完整常驻入口：模型、浏览器、事务、评论和 Gotify；重�
                 quote: "Available to buy now.",
               },
             ],
-          }),
+          });
+    },
     { service: true },
   );
   const directory = mkdtempSync(join(tmpdir(), "rml-service-test-"));
@@ -911,6 +1059,21 @@ test("完整常驻入口：模型、浏览器、事务、评论和 Gotify；重�
   assert.equal(f.requests.length, 2);
   assert.equal(f.notifications.length, 1);
   assert.equal(f.comments.length, 1);
+  f.comments.push({
+    ...context.memo,
+    name: "memos/thanks",
+    parent: context.memo.name,
+    content: "谢谢",
+  });
+  const skipped = await runUntil("investigation_skipped");
+  assert.match(skipped, /change_review .*investigate=false/);
+  assert.match(skipped, /investigation_skipped .*nextCheckAt=null/);
+  assert.equal(f.requests.length, 3);
+  assert.equal(f.deleted.length, 1);
+  assert.equal(f.comments.length, 2);
+  assert.equal(f.notifications.length, 1);
+  await runUntil("started");
+  assert.equal(f.requests.length, 3);
 });
 
 test("提示词仅接收任务数据，过滤其他作者和机器人评论、未授权历史来源", () => {

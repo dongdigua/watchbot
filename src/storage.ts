@@ -1,6 +1,10 @@
 import { validateResult, type TrackingResult } from "./tracking/result.ts";
 import type { PageSnapshot } from "./browser/tools.ts";
-import type { InvestigationContext } from "./tracking/prompts.ts";
+import {
+  taskInput,
+  type InvestigationContext,
+  type TaskInput,
+} from "./tracking/prompts.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
@@ -137,6 +141,10 @@ export class Storage {
       CREATE TABLE IF NOT EXISTS observations (
         run TEXT PRIMARY KEY REFERENCES runs(id), result TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS task_inputs (
+        task TEXT PRIMARY KEY REFERENCES tasks(name), input TEXT NOT NULL,
+        revision INTEGER NOT NULL, state TEXT NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS snapshots (
         id TEXT PRIMARY KEY, run TEXT NOT NULL REFERENCES runs(id), data TEXT NOT NULL
       );
@@ -159,7 +167,11 @@ export class Storage {
     this.#db
       .prepare(
         `UPDATE tasks SET next_check_at = MAX(next_check_at,
-      (SELECT MAX(finished_at) FROM runs WHERE runs.task = tasks.name AND runs.state = 'finished') + ?)
+      COALESCE(
+        (SELECT MAX(runs.finished_at) FROM runs JOIN observations ON observations.run = runs.id
+          WHERE runs.task = tasks.name),
+        (SELECT MAX(finished_at) FROM runs WHERE runs.task = tasks.name AND runs.state = 'finished')
+      ) + ?)
       WHERE state = 'tracking' AND needs_analysis = 0 AND next_check_at IS NOT NULL
       AND EXISTS (SELECT 1 FROM runs WHERE runs.task = tasks.name AND runs.state = 'finished')`,
       )
@@ -224,6 +236,13 @@ export class Storage {
       contentChanged || sourcesChanged || current?.state === "inactive";
     // 仅正文/来源/重新激活推进修订；Space/可见性/标签变化只更新控制字段以同步评论受众。
     const changed = needsAnalysis;
+    const keepSchedule =
+      !!current &&
+      current.state !== "inactive" &&
+      (!needsAnalysis ||
+        !!this.#db
+          .prepare("SELECT 1 FROM task_inputs WHERE task = ?")
+          .get(memo.name));
     const state =
       sources.urls.length === 0
         ? "awaiting"
@@ -253,16 +272,16 @@ export class Storage {
         Number(needsAnalysis || current?.needsAnalysis),
         JSON.stringify(sources.urls),
         JSON.stringify(sources.hostnames),
-        needsAnalysis
-          ? sources.urls.length && state !== "completed"
+        keepSchedule
+          ? current!.nextCheckAt
+          : sources.urls.length && state !== "completed"
             ? now
-            : null
-          : current.nextCheckAt,
-        needsAnalysis
-          ? sources.urls.length
+            : null,
+        keepSchedule
+          ? current!.scheduleReason
+          : sources.urls.length
             ? "任务新增或修订，等我理解目标"
-            : "缺少有效 HTTPS 来源，等你补充"
-          : current.scheduleReason,
+            : "缺少有效 HTTPS 来源，等你补充",
       );
     if (changed) this.#cancelDeliveries(memo.name);
     return changed;
@@ -287,6 +306,7 @@ export class Storage {
       )
       .run(name);
     this.#cancelDeliveries(name);
+    this.#db.prepare("DELETE FROM task_inputs WHERE task = ?").run(name);
     return true;
   }
 
@@ -346,7 +366,8 @@ export class Storage {
         .prepare(
           `SELECT tasks.name, tasks.revision FROM tasks
         WHERE verified = 1 AND state != 'inactive'
-        AND (next_check_at <= ? OR (needs_analysis = 1 AND next_check_at IS NULL))
+        AND (next_check_at <= ? OR (needs_analysis = 1 AND
+          (next_check_at IS NULL OR EXISTS (SELECT 1 FROM task_inputs WHERE task = tasks.name))))
         AND NOT EXISTS (SELECT 1 FROM runs WHERE state = 'running')
         AND NOT EXISTS (SELECT 1 FROM runs WHERE runs.task = tasks.name
           AND runs.revision = tasks.revision AND runs.state = 'failed' AND retry_at > ?)
@@ -474,11 +495,14 @@ export class Storage {
         this.#db
           .prepare(
             `UPDATE tasks SET revision = revision + 1, needs_analysis = 1,
-          urls = ?, hostnames = ?, next_check_at = ?, schedule_reason = '用户留言待处理' WHERE name = ?`,
+          urls = ?, hostnames = ?, next_check_at = CASE
+            WHEN EXISTS (SELECT 1 FROM task_inputs WHERE task = ?) THEN next_check_at
+            ELSE ? END WHERE name = ?`,
           )
           .run(
             JSON.stringify(sources.urls),
             JSON.stringify(sources.hostnames),
+            task.name,
             now,
             task.name,
           );
@@ -540,6 +564,9 @@ export class Storage {
     const goal = this.#db
       .prepare("SELECT description, completed FROM goals WHERE task = ?")
       .get(task.name) as { description: string; completed: number } | undefined;
+    const previousInput = this.#db
+      .prepare("SELECT input FROM task_inputs WHERE task = ?")
+      .get(task.name) as { input: string } | undefined;
     const observations = (
       this.#db
         .prepare(
@@ -567,6 +594,10 @@ export class Storage {
       revision: task.revision,
       bodyHash: task.bodyHash,
       canChangeGoal: task.needsAnalysis,
+      scheduledAt: task.nextCheckAt,
+      ...(previousInput
+        ? { previousInput: JSON.parse(previousInput.input) as TaskInput }
+        : {}),
       ...(goal
         ? {
             previousGoal: {
@@ -595,6 +626,60 @@ export class Storage {
         ]),
       ),
     };
+  }
+
+  #saveInput(task: Task): void {
+    this.#db
+      .prepare(
+        `INSERT INTO task_inputs VALUES (?, ?, ?, ?)
+        ON CONFLICT(task) DO UPDATE SET input = excluded.input,
+          revision = excluded.revision, state = excluded.state`,
+      )
+      .run(
+        task.name,
+        JSON.stringify(
+          taskInput({ memo: task.memo, comments: this.#comments(task.name) }),
+        ),
+        task.revision,
+        task.state,
+      );
+  }
+
+  skipRun(id: string, now: number): void {
+    const run = this.#running(id);
+    const task = this.assertCurrent(run.task, run.revision);
+    const previous = this.#db
+      .prepare("SELECT revision, state FROM task_inputs WHERE task = ?")
+      .get(task.name) as { revision: number; state: TaskState } | undefined;
+    if (!task.needsAnalysis || !previous)
+      throw new Error("只有已处理任务的用户修订可以跳过抓取");
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      this.#db
+        .prepare(
+          "UPDATE tasks SET needs_analysis = 0, state = ? WHERE name = ?",
+        )
+        .run(previous.state, task.name);
+      this.#db
+        .prepare("UPDATE comments SET processed_revision = ? WHERE task = ?")
+        .run(task.revision, task.name);
+      this.#db
+        .prepare(
+          `UPDATE outbox SET state = 'pending', revision = ?
+          WHERE task = ? AND revision = ? AND state = 'cancelled'`,
+        )
+        .run(task.revision, task.name, previous.revision);
+      this.#saveInput(this.getTask(task.name)!);
+      this.#db
+        .prepare(
+          "UPDATE runs SET state = 'finished', finished_at = ? WHERE id = ?",
+        )
+        .run(now, id);
+      this.#db.exec("COMMIT");
+    } catch (error) {
+      this.#db.exec("ROLLBACK");
+      throw error;
+    }
   }
 
   #queue(
@@ -682,6 +767,7 @@ export class Storage {
           result.nextCheck?.reason ?? result.question ?? "目标已完成",
           task.name,
         );
+      this.#saveInput(this.getTask(task.name)!);
       const references = result.evidence
         .map((evidence) => {
           const page = snapshots.find(
