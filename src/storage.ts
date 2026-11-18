@@ -140,10 +140,6 @@ export class Storage {
       CREATE TABLE IF NOT EXISTS snapshots (
         id TEXT PRIMARY KEY, run TEXT NOT NULL REFERENCES runs(id), data TEXT NOT NULL
       );
-      CREATE TABLE IF NOT EXISTS events (
-        id TEXT PRIMARY KEY, task TEXT NOT NULL REFERENCES tasks(name),
-        goal TEXT NOT NULL UNIQUE, run TEXT NOT NULL REFERENCES runs(id), created_at INTEGER NOT NULL
-      );
       CREATE TABLE IF NOT EXISTS outbox (
         id TEXT PRIMARY KEY, dedup_key TEXT NOT NULL UNIQUE, task TEXT NOT NULL REFERENCES tasks(name),
         revision INTEGER NOT NULL, channel TEXT NOT NULL CHECK(channel IN ('comment', 'gotify')),
@@ -711,9 +707,6 @@ export class Storage {
       ).filter((row) => !ownNames.has(row.name));
       if (result.observation === "satisfied" && goal) {
         const eventId = `${task.name}:${goal.id}:satisfied`;
-        this.#db
-          .prepare("INSERT OR IGNORE INTO events VALUES (?, ?, ?, ?, ?)")
-          .run(eventId, task.name, goal.id, id, now);
         this.#queue(
           task,
           "comment",
