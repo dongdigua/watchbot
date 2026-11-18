@@ -1,8 +1,8 @@
 # Remind Me Later
 
-按照 [SPEC.md](SPEC.md) 开发的长期事件追踪服务：读取 Memos 中的 `#track` 笔记，由模型通过 Lightpanda 调查，按每条任务自己的计划复查，在目标有证据确认后发送 Memos 评论和 Gotify。
+按照 [SPEC.md](SPEC.md) 开发的长期事件追踪服务：读取 Memos 中 Track Space 的笔记，由模型通过 Lightpanda 调查，按每条任务自己的计划复查，在目标有证据确认后发送 Memos 评论和 Gotify。
 
-每条笔记每轮检查使用独立 Agent 和独立浏览器会话，跨轮记忆保存在该任务的 SQLite 记录中。标签沿用 Memos API 语义，接受 `#track` 及其层级标签。只处理唯一绑定 Track Space 和作者的有效顶层笔记。
+每条笔记每轮检查使用独立 Agent 和独立浏览器会话，跨轮记忆保存在该任务的 SQLite 记录中。唯一绑定 Track Space 和作者的所有有效顶层笔记都会成为任务，无需标签。停止追踪可归档笔记或将其移出该 Space。升级后，下次同步也会纳入 Space 中已有的无标签笔记。
 
 ## 开发与运行
 
@@ -38,7 +38,7 @@ pnpm start
 
 Gotify 标题由模型在确认结果的 `notification: {title}` 中撰写，正文由程序用结论与证据生成，校验证据后投递，并补充任务链接。未确认目标不会发送 Gotify。事件、完成状态和两路发送记录原子保存；评论与 Gotify 各自重试，不因投递失败重复调查。评论指定稳定 ID，Gotify 仍有成功后记账前崩溃可能重复的窗口。
 
-已有机器人评论仅在成功重读有效笔记后，按 Space 与 SPACE/PROTECTED/PUBLIC 的实际差异同步权限；读取失败、停用或删除不改已有评论权限，不自动转为 PRIVATE。
+已有机器人评论仅在成功重读有效笔记后，按 Space 与 SPACE/PROTECTED/PUBLIC 的实际差异同步权限；读取失败、停用或删除不改已有评论权限，不自动转为 PRIVATE。用户评论有独立的 Space 和可见性，由用户自行确保机器人可读；服务不修改用户评论权限。
 
 数据保存在 `data/tracker.sqlite`，页面正文也保存在 SQLite。SIGINT/SIGTERM 会停止领取、取消在途调用并释放浏览器会话。重启先重新确认权限，再恢复任务；只运行一个服务实例。
 

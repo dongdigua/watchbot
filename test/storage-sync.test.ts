@@ -20,10 +20,10 @@ const memo: Memo = {
   name: "memos/product",
   creator: scope.author,
   space: scope.space,
-  content: "#track 等待正式开放购买 https://example.com/product",
+  content: "等待正式开放购买 https://example.com/product",
   visibility: "SPACE",
   state: "NORMAL",
-  tags: ["track"],
+  tags: [],
   parent: "",
   updateTime: "",
 };
@@ -66,14 +66,12 @@ test("正文变化更新修订；控制字段与显示元数据变化只同步�
   t.after(() => storage.close());
   storage.applySnapshot([{ ...memo, tags: ["track", "track/sub"] }], 1000);
   assert.deepEqual(
-    storage.applySnapshot(
-      [{ ...memo, tags: ["track/sub", "track"], updateTime: "new" }],
-      2000,
-    ),
+    storage.applySnapshot([{ ...memo, tags: [], updateTime: "new" }], 2000),
     [],
   );
   assert.equal(storage.getTask(memo.name)?.revision, 1);
   assert.equal(storage.getTask(memo.name)?.nextCheckAt, 1000);
+  assert.deepEqual(storage.getTask(memo.name)?.memo.tags, []);
   const revised = {
     ...memo,
     content: "#track 新来源 https://www.example.com/",

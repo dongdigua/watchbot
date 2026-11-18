@@ -94,14 +94,14 @@ test(
     }
 
     t.after(cleanup);
-    const valid = await create("#track 等待契约测试 https://example.com/");
-    const nested = await create("#track/sub 层级标签也是任务");
-    const privateMemo = await create("#track 私有测试不属于任务", "PRIVATE");
+    const valid = await create("等待契约测试 https://example.com/");
+    const tagged = await create("#other 任意标签也是任务");
+    const privateMemo = await create("私有测试不属于任务", "PRIVATE");
     const listed = new Set(
       (await client.listTasks(testScope, signal)).map((memo) => memo.name),
     );
-    assert.ok(listed.has(valid), "正向样本必须能被受限列表读取");
-    assert.ok(listed.has(nested), "按 Memos API 语义接纳层级标签");
+    assert.ok(listed.has(valid), "无标签笔记必须能被受限列表读取");
+    assert.ok(listed.has(tagged), "任意标签不影响任务选择");
     assert.ok(!listed.has(privateMemo), "私有笔记不能成为任务");
     assert.ok(
       !(await client.listTasks(scope, signal)).some((memo) =>
@@ -121,7 +121,7 @@ test(
       `${valid}/comments?commentId=${commentId}`,
       "POST",
       {
-        content: `${marker}\n#track 测试评论`,
+        content: `${marker}\n测试评论`,
         space: scope.space,
         visibility: "SPACE",
       },

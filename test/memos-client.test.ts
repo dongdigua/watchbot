@@ -18,10 +18,10 @@ const task = {
   name: "memos/product",
   creator: scope.author,
   space: scope.space,
-  content: "#track 等正式发售 https://example.com/product",
+  content: "等正式发售 https://example.com/product",
   visibility: "SPACE",
   state: "NORMAL",
-  tags: ["track"],
+  tags: [],
 };
 
 type Reply = {
@@ -116,12 +116,12 @@ test("多 Space、多作者、管理员机器人和缺少成员身份时不猜�
   }
 });
 
-test("每页均发送受限过滤；完整分页后才返回有效任务", async (t) => {
+test("每页均限制 Space 和作者；不按标签筛选，完整分页后才返回有效顶层任务", async (t) => {
   const { client, requests } = await fixture(t, (url) => {
     assert.equal(url.pathname, "/api/memos");
     assert.equal(
       url.searchParams.get("filter"),
-      'space == "spaces/track" && creator == "users/owner" && "track" in tags',
+      'space == "spaces/track" && creator == "users/owner"',
     );
     assert.equal(url.searchParams.get("state"), "NORMAL");
     if (!url.searchParams.get("pageToken"))
@@ -140,6 +140,7 @@ test("每页均发送受限过滤；完整分页后才返回有效任务", async
             tags: ["track", "track/sub"],
           },
           { ...task, name: "memos/unrelated-tag", tags: ["tracking"] },
+          { ...task, name: "memos/omitted-tags", tags: undefined },
           { ...task, name: "memos/archived", state: "ARCHIVED" },
           { ...task, name: "memos/private", visibility: "PRIVATE" },
           { ...task, name: "memos/protected", visibility: "PROTECTED" },
@@ -150,7 +151,14 @@ test("每页均发送受限过滤；完整分页后才返回有效任务", async
   });
   assert.deepEqual(
     (await client.listTasks(scope)).map((memo) => memo.name),
-    [task.name, "memos/hierarchical-tag", "memos/protected", "memos/public"],
+    [
+      task.name,
+      "memos/hierarchical-tag",
+      "memos/unrelated-tag",
+      "memos/omitted-tags",
+      "memos/protected",
+      "memos/public",
+    ],
   );
   assert.equal(requests.length, 2);
 });
@@ -170,13 +178,15 @@ test("后续分页失败、重复游标及畸形结果不返回不完整任务�
 });
 
 test("重读任务核对当前控制字段，不把已撤销任务当作有效授权", async (t) => {
-  let current = task;
+  let current = { ...task, tags: ["track"] };
   const { client } = await fixture(t, (url) => {
     assert.equal(url.pathname, "/api/memos/product");
     return { body: current };
   });
   assert.equal((await client.getTask(scope, task.name))?.content, task.content);
   current = { ...task, tags: [] };
+  assert.ok(await client.getTask(scope, task.name), "移除标签不撤销任务");
+  current = { ...task, space: "spaces/other" };
   assert.equal(await client.getTask(scope, task.name), undefined);
   current = { ...task, name: "memos/wrong" };
   await assert.rejects(client.getTask(scope, task.name), /其他笔记/);
@@ -186,7 +196,7 @@ test("读取时还原 Memos 纯文本模式在链接冒号前加的反斜杠", a
   const { client } = await fixture(t, () => ({
     body: {
       ...task,
-      content: "#track 等正式发售 https\\://example.com/product",
+      content: "等正式发售 https\\://example.com/product",
     },
   }));
   assert.equal((await client.getTask(scope, task.name))?.content, task.content);

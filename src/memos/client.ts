@@ -79,7 +79,6 @@ export function isTrackingMemo(memo: Memo, scope: TrackingScope): boolean {
   return (
     memo.space === scope.space &&
     memo.creator === scope.author &&
-    memo.tags.includes("track") &&
     memo.state === "NORMAL" &&
     ["SPACE", "PROTECTED", "PUBLIC"].includes(memo.visibility) &&
     !memo.parent
@@ -205,7 +204,7 @@ export class MemosClient {
       "memos",
       "memos",
       {
-        filter: `space == ${JSON.stringify(space)} && creator == ${JSON.stringify(author)} && "track" in tags`,
+        filter: `space == ${JSON.stringify(space)} && creator == ${JSON.stringify(author)}`,
         state: "NORMAL",
         orderBy: "name asc",
       },
