@@ -66,13 +66,14 @@ async function fixture(
     movingUrl?: boolean;
     onBrowser?: (name: string) => void;
     service?: boolean;
+    authorComments?: (typeof context.memo)[];
   } = {},
 ) {
   const requests: Payload[] = [];
   const calls: Call[] = [];
   const deleted: string[] = [];
   const redirected: string[] = [];
-  const comments: (typeof context.memo)[] = [];
+  const comments: (typeof context.memo)[] = [...(options.authorComments ?? [])];
   const notifications: { title: string; message: string }[] = [];
   const finalUrl = options.finalUrl ?? "https://redirect.example/product";
   let urlReads = 0;
@@ -143,8 +144,11 @@ async function fixture(
                 }
               : path === "/api/memos"
                 ? { memos: [context.memo] }
-                : (comments.find((comment) => comment.name === path.slice(5)) ??
-                  context.memo);
+                : path.endsWith("/comments")
+                  ? { comments }
+                  : (comments.find(
+                      (comment) => comment.name === path.slice(5),
+                    ) ?? context.memo);
       res
         .writeHead(200, { "content-type": "application/json" })
         .end(JSON.stringify(body));
@@ -482,6 +486,53 @@ test("工具参数走框架原生 Schema；无效参数和越权导航不发给�
   assert.equal(f.deleted.length, 1);
 });
 
+test("作者评论可独立授权浏览并提交新目标，其他评论 URL 仍被拦截", async (t) => {
+  const url = "https://comment.example/product";
+  const comment = {
+    ...context.memo,
+    name: "memos/comment",
+    parent: context.memo.name,
+    content: `改为等二代发售 ${url}`,
+  };
+  const f = await fixture(t, (_payload, index) =>
+    index === 0
+      ? {
+          calls: [
+            { name: "goto", args: { url } },
+            { name: "goto", args: { url: "https://bot.example/" } },
+            { name: "goto", args: { url: "https://other.example/" } },
+          ],
+        }
+      : submit({ ...uncertain, goal: "二代正式发售" }),
+  );
+  const outcome = await investigate(
+    f.config,
+    {
+      ...context,
+      memo: { ...context.memo, content: "等正式开放购买时提醒我" },
+      previousGoal: { description: uncertain.goal, completed: true },
+      canChangeGoal: true,
+      comments: [
+        comment,
+        { ...comment, creator: "users/bot", content: "https://bot.example/" },
+        {
+          ...comment,
+          creator: "users/other",
+          content: "https://other.example/",
+        },
+      ],
+    },
+    f.endpoint,
+    () => {},
+  );
+  assert.equal(outcome.status, "submitted");
+  if (outcome.status === "submitted") {
+    assert.equal(outcome.result.goal, "二代正式发售");
+    assert.equal(outcome.result.goalChange, "new");
+  }
+  assert.deepEqual(f.calls, [{ name: "goto", args: { url } }]);
+});
+
 test("读取工具的 url 先受限导航，HTTP 错误、空白、截断或读取中跳转不生成可确认快照", async (t) => {
   for (const options of [
     { status: 503 },
@@ -646,7 +697,24 @@ test("模型鉴权失败及重定向不自动重试，返回结果不含原始�
 });
 
 test("单任务预览命令使用独立环境跑通只读 Memos、模型和浏览器，不写入业务服务", async (t) => {
-  const f = await fixture(t, () => submit(uncertain));
+  const url = "https://comment.example/product";
+  const f = await fixture(
+    t,
+    (_payload, index) =>
+      index === 0
+        ? { calls: [{ name: "goto", args: { url } }] }
+        : submit(uncertain),
+    {
+      authorComments: [
+        {
+          ...context.memo,
+          name: "memos/preview-comment",
+          parent: context.memo.name,
+          content: `补充来源 ${url}`,
+        },
+      ],
+    },
+  );
   const { stdout, stderr } = await promisify(execFile)(
     process.execPath,
     [
@@ -677,6 +745,7 @@ test("单任务预览命令使用独立环境跑通只读 Memos、模型和浏�
       !stdout.includes(f.endpoint.origin),
   );
   assert.equal(stderr, "");
+  assert.deepEqual(f.calls, [{ name: "goto", args: { url } }]);
   assert.equal(f.deleted.length, 1);
 });
 
@@ -849,7 +918,8 @@ test("提示词仅接收任务数据，过滤其他作者和机器人评论、�
     ...context.memo,
     name: "memos/comment",
     parent: context.memo.name,
-    content: "请检查一下",
+    content: "请检查一下 https://comment.example/product",
+    updateTime: "2026-11-17T08:00:00Z",
   };
   const input = JSON.parse(
     investigationInput(
@@ -857,15 +927,41 @@ test("提示词仅接收任务数据，过滤其他作者和机器人评论、�
         ...context,
         comments: [
           comment,
-          { ...comment, creator: "users/bot", content: "bot-secret-text" },
-          { ...comment, creator: "users/other", content: "other-secret-text" },
+          {
+            ...comment,
+            creator: "users/bot",
+            content: "bot-secret-text https://bot.example/",
+          },
+          {
+            ...comment,
+            creator: "users/other",
+            content: "other-secret-text https://other.example/",
+          },
+          {
+            ...comment,
+            parent: "memos/unrelated",
+            content: "unrelated-secret-text https://unrelated.example/",
+          },
         ],
-        knownSources: ["https://example.com/known", "https://evil.example/"],
+        knownSources: [
+          "https://example.com/known",
+          "https://comment.example/known",
+          "https://evil.example/",
+        ],
       },
       0,
     ),
   );
   assert.equal(input.authorComments.length, 1);
-  assert.deepEqual(input.knownSources, ["https://example.com/known"]);
+  assert.equal(input.authorComments[0].updateTime, comment.updateTime);
+  assert.deepEqual(input.sources, [
+    "https://example.com/product",
+    "https://comment.example/product",
+  ]);
+  assert.deepEqual(input.allowedHostnames, ["example.com", "comment.example"]);
+  assert.deepEqual(input.knownSources, [
+    "https://example.com/known",
+    "https://comment.example/known",
+  ]);
   assert.ok(!JSON.stringify(input).includes("secret-text"));
 });

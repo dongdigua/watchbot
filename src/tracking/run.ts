@@ -8,7 +8,7 @@ import type { Model } from "@earendil-works/pi-ai";
 import { stream } from "@earendil-works/pi-ai/api/openai-responses";
 import { openBrowser } from "../browser/client.ts";
 import { browserTools, type PageSnapshot } from "../browser/tools.ts";
-import { extractSources } from "../browser/policy.ts";
+import { taskSources } from "../browser/policy.ts";
 import type { ModelConfig } from "../config.ts";
 import {
   investigationInput,
@@ -64,7 +64,7 @@ export async function investigate(
   signal?.addEventListener("abort", abort, { once: true });
   try {
     active();
-    const sources = extractSources(context.memo.content);
+    const sources = taskSources(context.memo, context.comments);
     const finish: AgentTool<typeof resultSchema> = {
       name: "submit_result",
       label: "提交调查结果",
@@ -75,7 +75,7 @@ export async function investigate(
         active();
         if (result) throw new Error("本轮结果已经提交");
         if (!sources.urls.length && submitted.observation !== "needs_input")
-          throw new Error("缺少正文授权来源时必须请求补充");
+          throw new Error("缺少正文或评论授权来源时必须请求补充");
         validateResult(
           submitted,
           snapshots,
@@ -116,7 +116,7 @@ export async function investigate(
         systemPrompt:
           investigationPrompt +
           (TEST_MODE
-            ? "\n当前为用户明确授权的临时联调：正文 HTTP、IP 和非默认端口来源也有效，允许私网；检查下限临时为10分钟（intervalDays = 10/1440），上限仍30天。按实际证据和时间窗口决定间隔。"
+            ? "\n当前为用户明确授权的临时联调：正文和原作者评论中的 HTTP、IP 和非默认端口来源也有效，允许私网；检查下限临时为10分钟（intervalDays = 10/1440），上限仍30天。按实际证据和时间窗口决定间隔。"
             : ""),
         model,
         tools,

@@ -278,6 +278,90 @@ test("缺来源会被领取并进入待补充；作者留言按 UID、内容去�
   assert.ok(storage.claimDue(3000));
 });
 
+test("作者评论可独立补充来源；重读保留授权，编辑和删除立即撤权并作废旧结果", (t) => {
+  const storage = database();
+  t.after(() => storage.close());
+  const body = { ...memo, content: "等正式发售" };
+  storage.observe(body, 1000);
+  const comment = {
+    ...memo,
+    name: "memos/source",
+    parent: memo.name,
+    content: "来源：https://comment.example/product",
+  };
+  storage.recordComments(storage.getTask(memo.name)!, [comment], 2000);
+  let task = storage.getTask(memo.name)!;
+  assert.deepEqual(task.urls, ["https://comment.example/product"]);
+  assert.deepEqual(task.hostnames, ["comment.example"]);
+  assert.equal(storage.observe(body, 2001), false);
+  assert.equal(storage.getTask(memo.name)!.revision, task.revision);
+  assert.deepEqual(storage.getTask(memo.name)!.hostnames, task.hostnames);
+  const oldRun = storage.claimDue(2001)!;
+  storage.recordComments(
+    task,
+    [{ ...comment, content: "改用 https://replacement.example/" }],
+    3000,
+  );
+  task = storage.getTask(memo.name)!;
+  assert.deepEqual(task.hostnames, ["replacement.example"]);
+  assert.throws(() => storage.completeRun(oldRun.id, waiting, [page], 3000));
+  storage.cancelRun(oldRun.id, 3000);
+  storage.completeRun(
+    storage.claimDue(3000)!.id,
+    { ...waiting, evidence: [] },
+    [],
+    3000,
+  );
+  assert.ok(storage.dueDeliveries(3000).length);
+  storage.recordComments(storage.getTask(memo.name)!, [], 4000);
+  task = storage.getTask(memo.name)!;
+  assert.deepEqual(task.urls, []);
+  assert.deepEqual(task.hostnames, []);
+  assert.equal(storage.dueDeliveries(4000).length, 0);
+  assert.equal(task.needsAnalysis, true);
+  assert.ok(storage.claimDue(4000));
+});
+
+test("作者评论可为已完成任务更换目标，处理后保留新目标且不重放评论", (t) => {
+  const storage = database();
+  t.after(() => storage.close());
+  storage.completeRun(storage.claimDue(1000)!.id, confirmed, [page], 1000);
+  const comment = {
+    ...memo,
+    name: "memos/new-goal",
+    parent: memo.name,
+    content: "改为等二代正式发售 https://second.example/product",
+  };
+  storage.recordComments(storage.getTask(memo.name)!, [comment], 2000);
+  let task = storage.getTask(memo.name)!;
+  assert.equal(task.memo.content, memo.content);
+  assert.equal(storage.context(task).canChangeGoal, true);
+  assert.equal(storage.dueDeliveries(2000).length, 0);
+  storage.completeRun(
+    storage.claimDue(2000)!.id,
+    { ...waiting, goal: "二代正式发售", evidence: [] },
+    [],
+    2000,
+  );
+  task = storage.getTask(memo.name)!;
+  assert.equal(task.state, "tracking");
+  assert.deepEqual(storage.context(task).previousGoal, {
+    description: "二代正式发售",
+    completed: false,
+  });
+  assert.equal(storage.context(task).canChangeGoal, false);
+  assert.equal(
+    storage.context(task).processedComments?.[comment.name],
+    task.revision,
+  );
+  assert.equal(storage.recordComments(task, [comment], 3000), false);
+  assert.equal(storage.observe(memo, 3000), false);
+  assert.deepEqual(storage.getTask(memo.name)!.hostnames, [
+    "example.com",
+    "second.example",
+  ]);
+});
+
 test("评论失败不阻塞 Gotify，重试不重新调查；标题来自模型，正文复用结论和证据", async (t) => {
   const storage = database();
   t.after(() => storage.close());

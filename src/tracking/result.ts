@@ -31,10 +31,7 @@ export const resultSchema = obj({
   question: nullable(str({ minLength: 1 })),
   nextCheck: nullable(
     obj({
-      intervalDays: num({
-        description:
-          "下次常规检查间隔，限制 0.5–30 天",
-      }),
+      intervalDays: num({ description: "下次常规检查间隔，限制 0.5–30 天" }),
       reason: str({
         minLength: 1,
         description: "一句话说明下次检查的安排依据",

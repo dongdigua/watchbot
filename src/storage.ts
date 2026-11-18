@@ -5,7 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { extractSources } from "./browser/policy.ts";
+import { taskSources } from "./browser/policy.ts";
 import { DAY_MS, nextCheckAt, type CheckPlan } from "./scheduler.ts";
 import { MIN_INTERVAL_DAYS } from "./runtime.ts";
 import {
@@ -220,7 +220,7 @@ export class Storage {
     const current = this.getTask(memo.name);
     const bodyHash = createHash("sha256").update(memo.content).digest("hex");
     const contentChanged = current?.bodyHash !== bodyHash;
-    const sources = extractSources(memo.content);
+    const sources = taskSources(memo, this.#comments(memo.name));
     const sourcesChanged =
       !!current &&
       JSON.stringify(current.urls) !== JSON.stringify(sources.urls);
@@ -474,12 +474,18 @@ export class Storage {
         if (comment.creator === scope.author) changed = true;
       }
       if (changed) {
+        const sources = taskSources(task.memo, this.#comments(task.name));
         this.#db
           .prepare(
             `UPDATE tasks SET revision = revision + 1, needs_analysis = 1,
-          next_check_at = ?, schedule_reason = '用户留言待处理' WHERE name = ?`,
+          urls = ?, hostnames = ?, next_check_at = ?, schedule_reason = '用户留言待处理' WHERE name = ?`,
           )
-          .run(now, task.name);
+          .run(
+            JSON.stringify(sources.urls),
+            JSON.stringify(sources.hostnames),
+            now,
+            task.name,
+          );
         this.#cancelDeliveries(task.name);
       }
       this.#db.exec("COMMIT");
@@ -490,14 +496,18 @@ export class Storage {
     }
   }
 
-  ownComments(name: string): Memo[] {
+  #comments(name: string): Memo[] {
     return (
       this.#db
         .prepare("SELECT memo FROM comments WHERE task = ?")
         .all(name) as { memo: string }[]
-    )
-      .map((row) => JSON.parse(row.memo) as Memo)
-      .filter((memo) => memo.creator === this.#scope().robot);
+    ).map((row) => JSON.parse(row.memo) as Memo);
+  }
+
+  ownComments(name: string): Memo[] {
+    return this.#comments(name).filter(
+      (memo) => memo.creator === this.#scope().robot,
+    );
   }
 
   forgetOwnComment(task: string, name: string): void {

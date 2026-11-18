@@ -4,6 +4,7 @@ import {
   assertAllowedUrl,
   extractSources,
   parseSourceUrl,
+  taskSources,
 } from "../src/browser/policy.ts";
 
 test("从 Markdown、自动链接和裸链接提取来源，清理尾部标点并保留平衡括号", () => {
@@ -61,6 +62,43 @@ test("拒绝凭据、IP 字面量、非 HTTPS 协议、其他端口及无效主�
     {
       urls: [],
       hostnames: [],
+    },
+  );
+});
+
+test("正文与原作者评论共同授权，其他作者、机器人和其他任务的评论不扩权", () => {
+  const memo = {
+    name: "memos/task",
+    creator: "users/owner",
+    space: "spaces/track",
+    content: "https://example.com/",
+    visibility: "SPACE",
+    state: "NORMAL",
+    tags: [],
+    parent: "",
+    updateTime: "",
+  };
+  const comment = {
+    ...memo,
+    name: "memos/comment",
+    parent: memo.name,
+    content:
+      "https://new.example/path https://example.com/ http://invalid.example/",
+  };
+  assert.deepEqual(
+    taskSources(memo, [
+      comment,
+      { ...comment, creator: "users/bot", content: "https://bot.example/" },
+      { ...comment, creator: "users/other", content: "https://other.example/" },
+      {
+        ...comment,
+        parent: "memos/other",
+        content: "https://unrelated.example/",
+      },
+    ]),
+    {
+      urls: ["https://example.com/", "https://new.example/path"],
+      hostnames: ["example.com", "new.example"],
     },
   );
 });

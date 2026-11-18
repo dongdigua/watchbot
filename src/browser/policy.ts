@@ -1,5 +1,6 @@
 import { isIP } from "node:net";
 import { TEST_MODE } from "../runtime.ts";
+import type { Memo } from "../memos/client.ts";
 
 export function parseSourceUrl(value: string): URL | undefined {
   let url: URL;
@@ -61,6 +62,20 @@ export function extractSources(body: string): {
     urls: [...urls],
     hostnames: [...new Set([...urls].map((value) => new URL(value).hostname))],
   };
+}
+
+export function taskSources(memo: Memo, comments: Memo[] = []) {
+  return extractSources(
+    [
+      memo.content,
+      ...comments
+        .filter(
+          (comment) =>
+            comment.creator === memo.creator && comment.parent === memo.name,
+        )
+        .map((comment) => comment.content),
+    ].join("\n"),
+  );
 }
 
 export function assertAllowedUrl(

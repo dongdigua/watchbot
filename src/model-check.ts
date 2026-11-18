@@ -42,18 +42,30 @@ async function main(): Promise<void> {
     const sync = new MemosSync(storage, client, scope);
     await sync.poll(Date.now(), signal);
     if (!storage.getTask(args[0])) throw new Error("任务不属于当前绑定范围");
-    const task = await sync.revalidate(args[0], Date.now(), signal);
+    let task = await sync.revalidate(args[0], Date.now(), signal);
     if (!task) throw new Error("任务已失效");
+    sync.comments(
+      task,
+      await client.listComments(scope, task.memo, signal),
+      Date.now(),
+    );
+    task = storage.getTask(task.name)!;
     const execution = sync.execution(task);
     try {
       const outcome = await investigate(
         config,
-        { memo: task.memo, revision: task.revision },
+        storage.context(task),
         new URL(process.env.LIGHTPANDA_MCP_URL ?? "http://127.0.0.1:8000/mcp"),
         execution.assertCurrent,
         AbortSignal.any([signal, execution.signal]),
       );
-      await sync.revalidate(task.name, Date.now(), signal);
+      const current = await sync.revalidate(task.name, Date.now(), signal);
+      if (current)
+        sync.comments(
+          current,
+          await client.listComments(scope, current.memo, signal),
+          Date.now(),
+        );
       execution.assertCurrent();
       console.log(
         JSON.stringify(

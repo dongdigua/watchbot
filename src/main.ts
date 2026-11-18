@@ -208,20 +208,19 @@ async function main(): Promise<void> {
           storage.cancelRun(run.id, Date.now());
           return;
         }
+        const context = storage.context(task);
         if (task.urls.length === 0) {
           storage.completeRun(
             run.id,
             {
-              goal:
-                storage.context(task).previousGoal?.description ??
-                "待明确的追踪目标",
-              goalChange: storage.context(task).previousGoal ? "same" : "new",
+              goal: context.previousGoal?.description ?? "待明确的追踪目标",
+              goalChange: context.previousGoal ? "same" : "new",
               observation: "needs_input",
-              summary: "正文缺少有效授权来源",
+              summary: "正文与评论均缺少有效授权来源",
               notification: null,
               question: TEST_MODE
-                ? "请在笔记正文补充来源链接（当前联调允许私网 HTTP/HTTPS），并说明何时算达成目标。"
-                : "请在笔记正文补充有效 HTTPS 来源链接，并说明何时算达成目标。",
+                ? "请在笔记正文或评论中补充来源链接（当前联调允许私网 HTTP/HTTPS），并说明何时算达成目标。"
+                : "请在笔记正文或评论中补充有效 HTTPS 来源链接，并说明何时算达成目标。",
               nextCheck: null,
               evidence: [],
             },
@@ -241,7 +240,7 @@ async function main(): Promise<void> {
         const started = Date.now();
         const outcome = await investigate(
           model,
-          storage.context(task),
+          context,
           endpoint,
           execution.assertCurrent,
           AbortSignal.any([signal, execution.signal]),
