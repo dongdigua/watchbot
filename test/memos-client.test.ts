@@ -224,6 +224,42 @@ test("阻止资源路径注入与重定向，错误不携带服务地址、凭�
   assert.equal(requests.length, 1);
 });
 
+test("失败请求保留方法与相对路径，不包含地址、查询参数或响应正文", async (t) => {
+  const { client, base } = await fixture(t, () => ({
+    status: 404,
+    body: { message: "upstream-secret" },
+  }));
+  const id = `rml-${"a".repeat(32)}`;
+  const operations = [
+    [() => client.listTasks(scope), "GET api/memos"],
+    [() => client.getTask(scope, task.name), "GET api/memos/product"],
+    [
+      () => client.listComments(scope, { ...task, parent: "", updateTime: "" }),
+      "GET api/memos/product/comments",
+    ],
+    [
+      () =>
+        client.createComment(
+          scope,
+          { ...task, parent: "", updateTime: "" },
+          id,
+          "测试",
+        ),
+      "POST api/memos/product/comments",
+    ],
+  ] as const;
+  for (const [operation, request] of operations) {
+    await assert.rejects(operation, (error: unknown) => {
+      assert.ok(error instanceof MemosError);
+      assert.equal(error.status, 404);
+      assert.equal(error.request, request);
+      for (const secret of [base, "test-secret", "upstream-secret", id])
+        assert.ok(!`${error.message} ${error.request}`.includes(secret));
+      return true;
+    });
+  }
+});
+
 test("Memos 认证失败保留状态码，取消保持 AbortError", async (t) => {
   const { client } = await fixture(t, () => ({
     status: 401,
@@ -253,6 +289,7 @@ test("网络错误保留底层原因以便排查", async () => {
     await assert.rejects(client.discoverScope(), (error: unknown) => {
       assert.ok(error instanceof MemosError);
       assert.match(error.message, /ECONNREFUSED/);
+      assert.equal(error.request, "GET api/auth/me");
       assert.equal(error.cause, undefined);
       return true;
     });

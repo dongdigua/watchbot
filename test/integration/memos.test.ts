@@ -25,6 +25,7 @@ test(
         current && isTrackingMemo(current, scope),
         "任务应仍处于有效状态",
       );
+      await client.listComments(scope, current, signal);
     }
     console.log(`Memos 契约检查：有效任务 ${tasks.length} 条；未输出正文`);
   },

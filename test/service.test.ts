@@ -979,6 +979,7 @@ process.on('message', (milliseconds) => {
     await logLine("started");
     assert.match(first, /failures=1 retryInMs=60000 httpStatus=503/);
     assert.match(first, /error="Memos 请求失败（HTTP 503）"/);
+    assert.match(first, /request="GET api\/memos"/);
     assert.equal(patches, 0);
     for (const [index, delay] of [
       60_000, 120_000, 240_000, 480_000, 960_000, 1_920_000, 3_600_000,
@@ -1096,7 +1097,23 @@ process.on('message', (milliseconds) => {
     assert.ok(
       comments.slice(4).every((comment) => comment.visibility === "SPACE"),
     );
-    const logs = [first, ...output, stderr].join("\n");
+    // 正文仍可读而评论接口返回 404 时，同步和调查日志均保留实际失败请求。
+    deletedTasks.delete(tasks[0].name);
+    tasks[1].content += " 补充说明";
+    commentsStatus = 404;
+    await advance(3_600_000);
+    const commentFailure = await logLine("sync_retry");
+    assert.match(commentFailure, /httpStatus=404/);
+    assert.match(commentFailure, /request="GET api\/memos\/task-0\/comments"/);
+    await advance(1000);
+    const cancellation = await logLine("investigation_cancelled");
+    assert.match(cancellation, /httpStatus=404/);
+    assert.match(cancellation, /request="GET api\/memos\/task-1\/comments"/);
+    assert.match(cancellation, /error="Memos 请求失败（HTTP 404）"/);
+
+    const logs = [first, commentFailure, cancellation, ...output, stderr].join(
+      "\n",
+    );
     for (const secret of [
       base,
       "memos-secret",

@@ -196,6 +196,7 @@ async function main(): Promise<void> {
           retryInMs,
           httpStatus: error instanceof MemosError ? error.status : undefined,
           error: error instanceof Error ? error.message : "未知同步错误",
+          request: error instanceof MemosError ? error.request : undefined,
         });
       }
     }
@@ -294,7 +295,7 @@ async function main(): Promise<void> {
           snapshots: outcome.snapshots.length,
           durationMs: Date.now() - started,
         });
-      } catch {
+      } catch (error) {
         if (storage.getRun(run.id)?.state === "running") {
           const task = storage.getTask(run.task);
           if (
@@ -304,7 +305,14 @@ async function main(): Promise<void> {
             task.revision !== run.revision
           ) {
             storage.cancelRun(run.id, Date.now());
-            log("investigation_cancelled", { task: run.task, run: run.id });
+            log("investigation_cancelled", {
+              task: run.task,
+              run: run.id,
+              httpStatus:
+                error instanceof MemosError ? error.status : undefined,
+              request: error instanceof MemosError ? error.request : undefined,
+              error: error instanceof MemosError ? error.message : undefined,
+            });
           } else {
             const failures = storage.failureCount(run.task);
             storage.failRun(

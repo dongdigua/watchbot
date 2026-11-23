@@ -20,14 +20,16 @@ export interface Memo {
 
 export class MemosError extends Error {
   readonly status: number | undefined;
+  readonly request: string | undefined;
 
-  constructor(status?: number, detail?: string) {
+  constructor(status?: number, detail?: string, request?: string) {
     super(
       status
         ? `Memos 请求失败（HTTP ${status}）`
         : `Memos 请求失败${detail ? `：${detail}` : ""}`,
     );
     this.status = status;
+    this.request = request;
   }
 }
 
@@ -100,6 +102,7 @@ export class MemosClient {
     signal?: AbortSignal,
     write?: { method: "POST" | "PATCH"; body: Record<string, unknown> },
   ): Promise<Record<string, unknown>> {
+    const request = `${write?.method ?? "GET"} api/${path}`;
     const url = new URL(`api/${path}`, this.#base);
     for (const [key, value] of Object.entries(query)) {
       url.searchParams.set(key, value);
@@ -124,11 +127,12 @@ export class MemosClient {
       throw new MemosError(
         undefined,
         cause instanceof Error ? cause.message : "",
+        request,
       );
     }
     if (!response.ok) {
       await response.body?.cancel();
-      throw new MemosError(response.status);
+      throw new MemosError(response.status, undefined, request);
     }
     let value: unknown;
     try {
