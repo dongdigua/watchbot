@@ -1,12 +1,12 @@
 import {
   arr,
   nullable,
-  num,
   obj,
   oneOf,
   str,
   type Static,
 } from "@earendil-works/pi-schema";
+import { normalizeCheckPlan } from "../scheduler.ts";
 import type { PageSnapshot } from "../browser/tools.ts";
 
 export const resultSchema = obj({
@@ -31,7 +31,12 @@ export const resultSchema = obj({
   question: nullable(str({ minLength: 1 })),
   nextCheck: nullable(
     obj({
-      intervalDays: num({ description: "下次常规检查间隔，限制 0.5–30 天" }),
+      interval: str({
+        minLength: 1,
+        maxLength: 100,
+        description:
+          "下次检查间隔，go duration 风味的时长字符串，例如 12h、13h30m、2d；下限使用输入的 minInterval，上限 30 天",
+      }),
       reason: str({
         minLength: 1,
         description: "一句话说明下次检查的安排依据",
@@ -79,13 +84,10 @@ export function validateResult(
   } else if (result.notification !== null) {
     throw new Error("未确认目标不能发送通知");
   }
-  if (
-    result.observation === "uncertain" &&
-    (!result.nextCheck ||
-      !Number.isFinite(result.nextCheck.intervalDays) ||
-      !result.nextCheck.reason.trim())
-  )
-    throw new Error("未完成观察必须安排检查");
+  if (result.observation === "uncertain") {
+    if (!result.nextCheck) throw new Error("未完成观察必须安排检查");
+    normalizeCheckPlan(result.nextCheck);
+  }
   for (const evidence of result.evidence) {
     const page = snapshots.find((item) => item.id === evidence.snapshotId);
     if (

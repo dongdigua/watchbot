@@ -52,7 +52,7 @@ const uncertain: TrackingResult = {
   summary: "本轮资料不足",
   notification: null,
   question: null,
-  nextCheck: { intervalDays: 9, reason: "等候官方说明" },
+  nextCheck: { interval: "9d", reason: "等候官方说明" },
   evidence: [],
 };
 
@@ -569,7 +569,7 @@ test("伪造快照和改写引文被拒绝，模型可以在下一轮修正；�
       });
     return submit({
       ...uncertain,
-      nextCheck: { intervalDays: 0, reason: "模型自行安排" },
+      nextCheck: { interval: "0s", reason: "模型自行安排" },
       evidence: [{ snapshotId: snapshotId(payload), quote: "Official store" }],
     });
   });
@@ -584,7 +584,7 @@ test("伪造快照和改写引文被拒绝，模型可以在下一轮修正；�
   );
   assert.equal(outcome.status, "submitted");
   if (outcome.status === "submitted")
-    assert.equal(outcome.result.nextCheck?.intervalDays, 0.5);
+    assert.equal(outcome.result.nextCheck?.interval, "12h");
   assert.equal(f.requests.length, 4);
   const submissions = events.filter(
     (entry) => entry.event === "result_submission",
@@ -598,6 +598,54 @@ test("伪造快照和改写引文被拒绝，模型可以在下一轮修正；�
   assert.deepEqual(submissions[2].details, { status: "accepted" });
   assert.ok(!JSON.stringify(events).includes("submit_result"));
   assert.ok(!JSON.stringify(events).includes("Fabricated quote"));
+});
+
+test("无效时长被拒绝后模型可修正，组合时长保留到提交结果", async (t) => {
+  const f = await fixture(t, (_payload, index) =>
+    submit({
+      ...uncertain,
+      nextCheck: {
+        interval: index === 0 ? "无法确定" : "13h30m",
+        reason: "等明天中午再检查",
+      },
+    }),
+  );
+  const outcome = await investigate(f.config, context, f.endpoint, () => {});
+  assert.equal(outcome.status, "submitted");
+  if (outcome.status === "submitted")
+    assert.equal(outcome.result.nextCheck?.interval, "13h30m");
+  assert.equal(f.requests.length, 2);
+  assert.match(JSON.stringify(f.requests[1].input), /有效间隔/);
+});
+
+test("模型接收作者指定的下限，提交短周期时按该下限收敛", async (t) => {
+  const current = {
+    ...context,
+    memo: {
+      ...context.memo,
+      content: `${context.memo.content} min_interval(10m)`,
+    },
+    comments: [
+      {
+        ...context.memo,
+        name: "memos/minimum",
+        parent: context.memo.name,
+        content: "min_interval(5m)",
+        updateTime: "2028-01-31T02:00:00Z",
+      },
+    ],
+  };
+  assert.equal(JSON.parse(investigationInput(current, 0)).minInterval, "5m");
+  const f = await fixture(t, () =>
+    submit({
+      ...uncertain,
+      nextCheck: { interval: "1m", reason: "尽快复查" },
+    }),
+  );
+  const outcome = await investigate(f.config, current, f.endpoint, () => {});
+  assert.equal(outcome.status, "submitted");
+  if (outcome.status === "submitted")
+    assert.equal(outcome.result.nextCheck?.interval, "5m");
 });
 
 test("工具参数走框架原生 Schema；无效参数和越权导航不发给浏览器", async (t) => {

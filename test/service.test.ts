@@ -49,7 +49,7 @@ const waiting: TrackingResult = {
   summary: "仍在等待",
   notification: null,
   question: null,
-  nextCheck: { intervalDays: 2, reason: "等待官方更新" },
+  nextCheck: { interval: "2d", reason: "等待官方更新" },
   evidence: [{ snapshotId: page.id, quote: "正式发售" }],
 };
 const confirmed: TrackingResult = {
@@ -1136,13 +1136,13 @@ process.on('message', (milliseconds) => {
   },
 );
 
-test("测试开关只在显式启用时允许私网 HTTP 并将检查下限降至十分钟", async (t) => {
+test("测试开关仅放宽来源，不改变默认间隔；手动设置的短周期跨模式保留", async (t) => {
   const runtime = new URL("../src/browser/policy.js", import.meta.url).href;
   const scheduler = new URL("../src/scheduler.js", import.meta.url).href;
   const script = `import assert from 'node:assert/strict'; process.argv.push('--test-mode');
     const {extractSources,assertAllowedUrl}=await import(${JSON.stringify(runtime)});
     const {nextCheckAt}=await import(${JSON.stringify(scheduler)});
-    assert.equal(nextCheckAt({intervalDays:0,reason:'test'},1000),601000);
+    assert.equal(nextCheckAt({interval:'0s',reason:'test'},1000),1000+12*60*60*1000);
     const sources=extractSources('http://127.0.0.1:9876/test');
     assert.deepEqual(sources.hostnames,['127.0.0.1']);
     assert.ok(assertAllowedUrl(sources.urls[0],new Set(sources.hostnames)));
@@ -1158,7 +1158,7 @@ test("测试开关只在显式启用时允许私网 HTTP 并将检查下限降�
   const path = join(directory, "tracker.sqlite");
   const temporaryMemo = {
     ...memo,
-    content: "#track http://127.0.0.1:9876/test",
+    content: "#track http://127.0.0.1:9876/test min_interval(10m)",
   };
   const storageUrl = new URL("../src/storage.js", import.meta.url).href;
   await promisify(execFile)(
@@ -1172,7 +1172,7 @@ test("测试开关只在显式启用时允许私网 HTTP 并将检查下限降�
     const storage=new Storage(${JSON.stringify(path)});
     storage.bindScope(${JSON.stringify(scope)});
     storage.applySnapshot([${JSON.stringify(temporaryMemo)}],1000);
-    storage.scheduleRun(storage.claimDue(1000).id,{intervalDays:0,reason:'联调'},1000);
+    storage.scheduleRun(storage.claimDue(1000).id,{interval:'0s',reason:'联调'},1000);
     storage.close();
   `,
     ],
@@ -1180,7 +1180,7 @@ test("测试开关只在显式启用时允许私网 HTTP 并将检查下限降�
   );
   const restored = new Storage(path);
   t.after(() => restored.close());
-  assert.equal(restored.getTask(memo.name)?.nextCheckAt, 1000 + DAY_MS / 2);
+  assert.equal(restored.getTask(memo.name)?.nextCheckAt, 1000 + 600_000);
   restored.applySnapshot([temporaryMemo], 2000);
   assert.deepEqual(restored.getTask(memo.name)?.urls, []);
   assert.equal(restored.getTask(memo.name)?.revision, 2);

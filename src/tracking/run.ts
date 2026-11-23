@@ -1,5 +1,6 @@
 import { bool, obj, str } from "@earendil-works/pi-schema";
-import { MIN_INTERVAL_DAYS, TEST_MODE } from "../runtime.ts";
+import { TEST_MODE } from "../runtime.ts";
+import { minimumInterval, normalizeCheckPlan } from "../scheduler.ts";
 import {
   Agent,
   type AgentTool,
@@ -75,6 +76,7 @@ export async function investigate(
   try {
     active();
     const sources = taskSources(context.memo, context.comments);
+    const minInterval = minimumInterval(context.memo, context.comments);
     const finish: AgentTool<typeof resultSchema> = {
       name: "submit_result",
       label: "提交调查结果",
@@ -94,13 +96,9 @@ export async function investigate(
         );
         result = {
           ...submitted,
-          nextCheck: submitted.nextCheck && {
-            ...submitted.nextCheck,
-            intervalDays: Math.max(
-              MIN_INTERVAL_DAYS,
-              Math.min(30, submitted.nextCheck.intervalDays),
-            ),
-          },
+          nextCheck:
+            submitted.nextCheck &&
+            normalizeCheckPlan(submitted.nextCheck, minInterval),
         };
         return {
           content: [{ type: "text", text: "结果已接收，本轮结束" }],
@@ -167,7 +165,7 @@ export async function investigate(
         systemPrompt:
           investigationPrompt +
           (TEST_MODE
-            ? "\n当前为用户明确授权的临时联调：正文和原作者评论中的 HTTP、IP 和非默认端口来源也有效，允许私网；检查下限临时为10分钟（intervalDays = 10/1440），上限仍30天。按实际证据和时间窗口决定间隔。"
+            ? "\n当前为用户明确授权的临时联调：正文和原作者评论中的 HTTP、IP 和非默认端口来源也有效，允许私网；联调开关不改变检查周期。按实际证据和时间窗口决定间隔。"
             : ""),
         model,
         tools,

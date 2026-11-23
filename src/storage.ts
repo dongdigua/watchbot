@@ -10,8 +10,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { taskSources } from "./browser/policy.ts";
-import { DAY_MS, nextCheckAt, type CheckPlan } from "./scheduler.ts";
-import { MIN_INTERVAL_DAYS } from "./runtime.ts";
+import { minimumInterval, nextCheckAt, type CheckPlan } from "./scheduler.ts";
 import {
   isTrackingMemo,
   type Memo,
@@ -164,18 +163,31 @@ export class Storage {
       UPDATE runs SET state = 'interrupted' WHERE state = 'running';
       UPDATE tasks SET verified = 0;
     `);
-    this.#db
+    const plans = this.#db
       .prepare(
-        `UPDATE tasks SET next_check_at = MAX(next_check_at,
-      COALESCE(
+        `SELECT tasks.*, COALESCE(
         (SELECT MAX(runs.finished_at) FROM runs JOIN observations ON observations.run = runs.id
           WHERE runs.task = tasks.name),
         (SELECT MAX(finished_at) FROM runs WHERE runs.task = tasks.name AND runs.state = 'finished')
-      ) + ?)
+      ) AS last_check_at FROM tasks
       WHERE state = 'tracking' AND needs_analysis = 0 AND next_check_at IS NOT NULL
       AND EXISTS (SELECT 1 FROM runs WHERE runs.task = tasks.name AND runs.state = 'finished')`,
       )
-      .run(Math.round(MIN_INTERVAL_DAYS * DAY_MS));
+      .all() as (TaskRow & { last_check_at: number })[];
+    for (const row of plans) {
+      const task = readTask(row);
+      const interval = minimumInterval(task.memo, this.#comments(task.name));
+      const earliest = nextCheckAt(
+        { interval, reason: "恢复检查计划" },
+        row.last_check_at,
+        interval,
+      );
+      this.#db
+        .prepare(
+          "UPDATE tasks SET next_check_at = MAX(next_check_at, ?) WHERE name = ?",
+        )
+        .run(earliest, task.name);
+    }
   }
 
   close(): void {
@@ -228,17 +240,26 @@ export class Storage {
     const current = this.getTask(memo.name);
     const bodyHash = createHash("sha256").update(memo.content).digest("hex");
     const contentChanged = current?.bodyHash !== bodyHash;
-    const sources = taskSources(memo, this.#comments(memo.name));
+    const comments = this.#comments(memo.name);
+    const minimumChanged =
+      !!current &&
+      minimumInterval(current.memo, comments) !==
+        minimumInterval(memo, comments);
+    const sources = taskSources(memo, comments);
     const sourcesChanged =
       !!current &&
       JSON.stringify(current.urls) !== JSON.stringify(sources.urls);
     const needsAnalysis =
-      contentChanged || sourcesChanged || current?.state === "inactive";
-    // 仅正文/来源/重新激活推进修订；Space/可见性/标签变化只更新控制字段以同步评论受众。
+      contentChanged ||
+      sourcesChanged ||
+      minimumChanged ||
+      current?.state === "inactive";
+    // 正文/来源/下限/重新激活推进修订；Space/可见性/标签变化只更新控制字段。
     const changed = needsAnalysis;
     const keepSchedule =
       !!current &&
       current.state !== "inactive" &&
+      !(minimumChanged && current.state === "tracking") &&
       (!needsAnalysis ||
         !!this.#db
           .prepare("SELECT 1 FROM task_inputs WHERE task = ?")
@@ -400,9 +421,13 @@ export class Storage {
   }
 
   scheduleRun(id: string, plan: CheckPlan, now: number): void {
-    const due = nextCheckAt(plan, now);
     const run = this.#running(id);
     const task = this.assertCurrent(run.task, run.revision);
+    const due = nextCheckAt(
+      plan,
+      now,
+      minimumInterval(task.memo, this.#comments(task.name)),
+    );
     if (task.state !== "tracking")
       throw new Error("只有追踪中的任务可以安排定期检查");
     this.#db.exec("BEGIN IMMEDIATE");
@@ -446,6 +471,10 @@ export class Storage {
   recordComments(task: Task, comments: Memo[], now: number): boolean {
     this.assertCurrent(task.name, task.revision);
     const scope = this.#scope();
+    const previousMinimum = minimumInterval(
+      task.memo,
+      this.#comments(task.name),
+    );
     if (comments.some((comment) => comment.parent !== task.name))
       throw new Error("拒绝保存其他任务评论");
     this.#db.exec("BEGIN IMMEDIATE");
@@ -490,18 +519,25 @@ export class Storage {
           );
         if (comment.creator === scope.author) changed = true;
       }
+      const currentComments = this.#comments(task.name);
+      const minimumChanged =
+        previousMinimum !== minimumInterval(task.memo, currentComments);
+      changed ||= minimumChanged;
       if (changed) {
-        const sources = taskSources(task.memo, this.#comments(task.name));
+        const sources = taskSources(task.memo, currentComments);
         this.#db
           .prepare(
             `UPDATE tasks SET revision = revision + 1, needs_analysis = 1,
           urls = ?, hostnames = ?, next_check_at = CASE
+            WHEN state = 'tracking' AND ? THEN ?
             WHEN EXISTS (SELECT 1 FROM task_inputs WHERE task = ?) THEN next_check_at
             ELSE ? END WHERE name = ?`,
           )
           .run(
             JSON.stringify(sources.urls),
             JSON.stringify(sources.hostnames),
+            Number(minimumChanged),
+            now,
             task.name,
             now,
             task.name,
@@ -726,7 +762,13 @@ export class Storage {
     const task = this.assertCurrent(run.task, run.revision);
     const context = this.context(task);
     validateResult(result, snapshots, context.previousGoal, task.needsAnalysis);
-    const due = result.nextCheck ? nextCheckAt(result.nextCheck, now) : null;
+    const due = result.nextCheck
+      ? nextCheckAt(
+          result.nextCheck,
+          now,
+          minimumInterval(task.memo, context.comments),
+        )
+      : null;
     this.#db.exec("BEGIN IMMEDIATE");
     try {
       this.saveSnapshots(id, snapshots);
