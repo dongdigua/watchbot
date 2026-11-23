@@ -110,24 +110,33 @@ test(
       ),
       "正式作者筛选不得接纳机器人测试笔记",
     );
-    assert.ok(
-      await client.getTask(testScope, valid, signal),
-      "逐条重读正向样本",
-    );
+    const parent = await client.getTask(testScope, valid, signal);
+    assert.ok(parent, "逐条重读正向样本");
 
     const commentId = `rml-${randomUUID().replaceAll("-", "")}`;
     const commentName = `memos/${commentId}`;
     names.push(commentName);
-    const comment = await request(
-      `${valid}/comments?commentId=${commentId}`,
-      "POST",
-      {
-        content: `${marker}\n测试评论`,
-        space: scope.space,
-        visibility: "SPACE",
-      },
+    const comment = await client.createComment(
+      testScope,
+      parent,
+      commentId,
+      `${marker}\n测试评论`,
+      signal,
     );
     assert.ok(comment.name === commentName, "评论应使用指定 ID");
+    assert.equal(
+      (
+        await client.createComment(
+          testScope,
+          parent,
+          commentId,
+          comment.content,
+          signal,
+        )
+      ).name,
+      commentName,
+      "相同 ID 重试应核对并返回已有评论",
+    );
     const storedComment = await request(commentName);
     assert.ok(storedComment.parent === valid, "读取评论应返回原笔记 parent");
     assert.ok(comment.space === scope.space, "评论应属于原笔记 Space");
@@ -137,13 +146,11 @@ test(
       await client.getTask(testScope, commentName, signal),
       undefined,
     );
-    const comments = await request(`${valid}/comments`);
-    assert.ok(
-      Array.isArray(comments.comments) &&
-        comments.comments.some(
-          (item: { name?: string }) => item.name === commentName,
-        ),
-      "评论接口可读到新评论",
+    const comments = await client.listComments(testScope, parent, signal);
+    assert.deepEqual(
+      comments.map((item) => item.name),
+      [commentName],
+      "按 parent 筛选只读到一条评论，重试不产生重复",
     );
 
     for (const visibility of ["PROTECTED", "PUBLIC", "SPACE"]) {

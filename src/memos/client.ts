@@ -208,7 +208,7 @@ export class MemosClient {
       "memos",
       "memos",
       {
-        filter: `space == ${JSON.stringify(space)} && creator == ${JSON.stringify(author)}`,
+        filter: `space == ${JSON.stringify(space)} && creator == ${JSON.stringify(author)} && parent == null`,
         state: "NORMAL",
         orderBy: "name asc",
       },
@@ -239,9 +239,13 @@ export class MemosClient {
     if (!isTrackingMemo(task, scope)) throw new Error("拒绝读取范围外评论");
     const comments = (
       await this.#list(
-        `${resource(task.name, "memos")}/comments`,
-        "comments",
-        {},
+        "memos",
+        "memos",
+        {
+          filter: `parent == ${JSON.stringify(resource(task.name, "memos"))}`,
+          state: "NORMAL",
+          orderBy: "name asc",
+        },
         signal,
       )
     ).map(readMemo);
@@ -264,15 +268,15 @@ export class MemosClient {
     )
       throw new Error("拒绝创建范围外或无效评论");
     try {
-      await this.#get(
-        `${resource(task.name, "memos")}/comments`,
-        { commentId: id },
-        signal,
-        {
-          method: "POST",
-          body: { content, space: task.space, visibility: task.visibility },
+      await this.#get("memos", { memoId: id }, signal, {
+        method: "POST",
+        body: {
+          content,
+          space: task.space,
+          visibility: task.visibility,
+          parent: resource(task.name, "memos"),
         },
-      );
+      });
     } catch (error) {
       if (!(error instanceof MemosError) || error.status !== 409) throw error;
     }

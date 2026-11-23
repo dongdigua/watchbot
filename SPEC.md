@@ -211,7 +211,7 @@ Gotify 的触发依据是用户等待的事件，不是模型认为某条新闻�
 
 完成通知的去重键由任务 UID、内部目标身份、事件类型和发送渠道组成，保存在发送队列，不另建事件表；同一事件多来源报道、重复运行或服务重启不得重复生成通知。普通措辞修改不产生新目标身份。
 
-评论可利用 Memos 的指定 `commentId` 能力和读取核对减少重试重复。Gotify 若缺少端到端幂等保障，在发送成功、记账前崩溃的窗口中仍可能产生重复；不承诺绝对只送达一次。
+评论通过 CreateMemo 显式设置 `parent`，利用指定 `memoId` 能力和读取核对减少重试重复。Gotify 若缺少端到端幂等保障，在发送成功、记账前崩溃的窗口中仍可能产生重复；不承诺绝对只送达一次。
 
 模型通过结果工具的 `notification: {title}` 撰写 Gotify 标题；仅确认目标时提供，其他观察必须为空。程序完成证据校验和持久化后投递通知，正文复用 summary 与证据，末尾补上任务链接。结论保持简短，说明发生了什么、为何满足条件。服务端接收成功不等于用户已读，后续权限调整也不能保证撤回已发送内容。
 
@@ -455,7 +455,7 @@ remind-me-later/
 - [Memos Spaces](https://usememos.com/docs/usage/spaces)
 - [Memos 评论](https://usememos.com/docs/usage/reactions-comments)
 - [Memos 最新 ListMemos API](https://usememos.com/docs/api/latest/memoservice/ListMemos)
-- [Memos 最新 CreateMemoComment API](https://usememos.com/docs/api/latest/memoservice/CreateMemoComment)
+- [Memos 最新 CreateMemo API](https://usememos.com/docs/api/latest/memoservice/CreateMemo)
 - [Memos Webhook 文档](https://usememos.com/docs/integrations/webhooks)
 - [Gotify 推送接口](https://gotify.net/docs/pushmsg)
 - 本地参考项目：`yanqi/packages/bot/src/agent/runtime.ts`、`storage/jobs.ts`、`storage/deliveries.ts`、`onebot/outbox.ts`。

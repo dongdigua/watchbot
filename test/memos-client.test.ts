@@ -121,7 +121,7 @@ test("每页均限制 Space 和作者；不按标签筛选，完整分页后才�
     assert.equal(url.pathname, "/api/memos");
     assert.equal(
       url.searchParams.get("filter"),
-      'space == "spaces/track" && creator == "users/owner"',
+      'space == "spaces/track" && creator == "users/owner" && parent == null',
     );
     assert.equal(url.searchParams.get("state"), "NORMAL");
     if (!url.searchParams.get("pageToken"))
@@ -192,6 +192,56 @@ test("重读任务核对当前控制字段，不把已撤销任务当作有效�
   await assert.rejects(client.getTask(scope, task.name), /其他笔记/);
 });
 
+test("评论使用 parent 筛选并完整分页，不额外限制作者或 Space", async (t) => {
+  const parent = { ...task, parent: "", updateTime: "" };
+  const comment = {
+    ...parent,
+    name: "memos/reply",
+    parent: task.name,
+    creator: scope.robot,
+    space: "",
+  };
+  const { client, requests } = await fixture(t, (url) => {
+    assert.equal(url.pathname, "/api/memos");
+    assert.equal(url.searchParams.get("filter"), 'parent == "memos/product"');
+    assert.equal(url.searchParams.get("state"), "NORMAL");
+    assert.equal(url.searchParams.get("orderBy"), "name asc");
+    if (!url.searchParams.get("pageToken"))
+      return { body: { memos: [comment], nextPageToken: "next-page" } };
+    assert.equal(url.searchParams.get("pageToken"), "next-page");
+    return {
+      body: {
+        memos: [
+          { ...comment, name: "memos/author-reply", creator: scope.author },
+        ],
+      },
+    };
+  });
+  assert.deepEqual(
+    (await client.listComments(scope, parent)).map((memo) => memo.name),
+    ["memos/reply", "memos/author-reply"],
+  );
+  assert.equal(requests.length, 2);
+});
+
+test("评论列表允许空结果，拒绝其他父任务的评论或后续分页失败", async (t) => {
+  const parent = { ...task, parent: "", updateTime: "" };
+  for (const kind of ["empty", "wrong-parent", "failure"]) {
+    const { client } = await fixture(t, (url) => {
+      if (kind === "empty") return { body: {} };
+      if (kind === "wrong-parent")
+        return { body: { memos: [{ ...parent, parent: "memos/other" }] } };
+      if (!url.searchParams.get("pageToken"))
+        return { body: { memos: [], nextPageToken: "next-page" } };
+      return { status: 503 };
+    });
+    if (kind === "empty")
+      assert.deepEqual(await client.listComments(scope, parent), []);
+    else
+      await assert.rejects(client.listComments(scope, parent), /其他任务|503/);
+  }
+});
+
 test("读取时还原 Memos 纯文本模式在链接冒号前加的反斜杠", async (t) => {
   const { client } = await fixture(t, () => ({
     body: {
@@ -235,7 +285,7 @@ test("失败请求保留方法与相对路径，不包含地址、查询参数�
     [() => client.getTask(scope, task.name), "GET api/memos/product"],
     [
       () => client.listComments(scope, { ...task, parent: "", updateTime: "" }),
-      "GET api/memos/product/comments",
+      "GET api/memos",
     ],
     [
       () =>
@@ -245,7 +295,7 @@ test("失败请求保留方法与相对路径，不包含地址、查询参数�
           id,
           "测试",
         ),
-      "POST api/memos/product/comments",
+      "POST api/memos",
     ],
   ] as const;
   for (const [operation, request] of operations) {

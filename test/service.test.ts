@@ -622,12 +622,13 @@ test("真实 HTTP 契约：评论指定 ID、409 核对、仅维护自有评论�
     } else {
       assert.equal(req.headers.authorization, "Bearer memos-secret");
       if (req.method === "POST") {
-        assert.equal(url.pathname, "/api/memos/product/comments");
-        assert.equal(url.searchParams.get("commentId"), id);
+        assert.equal(url.pathname, "/api/memos");
+        assert.equal(url.searchParams.get("memoId"), id);
         assert.deepEqual(body, {
           content: comment.content,
           space: memo.space,
           visibility: memo.visibility,
+          parent: memo.name,
         });
         posted++;
         res.statusCode = posted === 1 ? 200 : 409;
@@ -636,8 +637,12 @@ test("真实 HTTP 契约：评论指定 ID、409 核对、仅维护自有评论�
         assert.equal(url.searchParams.get("updateMask"), "space,visibility");
         comment = { ...comment, ...body };
         res.end(JSON.stringify(comment));
-      } else if (url.pathname.endsWith("/comments")) {
-        res.end(JSON.stringify({ comments: [comment] }));
+      } else if (url.pathname === "/api/memos") {
+        assert.equal(
+          url.searchParams.get("filter"),
+          'parent == "memos/product"',
+        );
+        res.end(JSON.stringify({ memos: [comment] }));
       } else res.end(JSON.stringify(comment));
     }
   });
@@ -856,7 +861,8 @@ test(
     const originalVisibilities = comments.map((comment) => comment.visibility);
     const server = createServer(async (req, res) => {
       res.setHeader("Content-Type", "application/json");
-      const path = new URL(req.url!, "http://fixture.test").pathname;
+      const url = new URL(req.url!, "http://fixture.test");
+      const path = url.pathname;
       let body: unknown;
       if (req.method === "PATCH") {
         patches++;
@@ -883,18 +889,23 @@ test(
           })),
         };
       else if (path === "/api/memos") {
-        lists++;
-        res.statusCode = syncStatus;
-        body = { memos: tasks.filter((task) => !deletedTasks.has(task.name)) };
-      } else if (path.endsWith("/comments")) {
-        res.statusCode = commentsStatus;
-        body = {
-          comments: comments.filter(
-            (item) =>
-              `/api/${item.parent}/comments` === path &&
-              !missingComments.has(item.name),
-          ),
-        };
+        const filter = url.searchParams.get("filter") ?? "";
+        if (filter.startsWith("parent == ")) {
+          const parent = JSON.parse(filter.slice("parent == ".length));
+          res.statusCode = commentsStatus;
+          body = {
+            memos: comments.filter(
+              (item) =>
+                item.parent === parent && !missingComments.has(item.name),
+            ),
+          };
+        } else {
+          lists++;
+          res.statusCode = syncStatus;
+          body = {
+            memos: tasks.filter((task) => !deletedTasks.has(task.name)),
+          };
+        }
       } else {
         if (path === `/api/${tasks[0].name}`) res.statusCode = memoStatus;
         body = tasks.find((item) => `/api/${item.name}` === path);
@@ -1104,11 +1115,11 @@ process.on('message', (milliseconds) => {
     await advance(3_600_000);
     const commentFailure = await logLine("sync_retry");
     assert.match(commentFailure, /httpStatus=404/);
-    assert.match(commentFailure, /request="GET api\/memos\/task-0\/comments"/);
+    assert.match(commentFailure, /request="GET api\/memos"/);
     await advance(1000);
     const cancellation = await logLine("investigation_cancelled");
     assert.match(cancellation, /httpStatus=404/);
-    assert.match(cancellation, /request="GET api\/memos\/task-1\/comments"/);
+    assert.match(cancellation, /request="GET api\/memos"/);
     assert.match(cancellation, /error="Memos 请求失败（HTTP 404）"/);
 
     const logs = [first, commentFailure, cancellation, ...output, stderr].join(

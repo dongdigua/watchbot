@@ -107,26 +107,21 @@ async function fixture(
       assert.equal(req.headers.authorization, "Bearer test-memos-key");
       const url = new URL(req.url, "http://fixture.test");
       const path = url.pathname;
-      if (options.service && path.endsWith("/comments")) {
-        if (req.method === "POST") {
-          const chunks: Buffer[] = [];
-          for await (const chunk of req) chunks.push(chunk);
-          const body = JSON.parse(Buffer.concat(chunks).toString());
-          const comment = {
-            ...context.memo,
-            ...body,
-            name: `memos/${url.searchParams.get("commentId")}`,
-            creator: "users/bot",
-            parent: context.memo.name,
-          };
-          comments.push(comment);
-          res
-            .writeHead(200, { "content-type": "application/json" })
-            .end(JSON.stringify(comment));
-        } else
-          res
-            .writeHead(200, { "content-type": "application/json" })
-            .end(JSON.stringify({ comments }));
+      if (options.service && path === "/api/memos" && req.method === "POST") {
+        const chunks: Buffer[] = [];
+        for await (const chunk of req) chunks.push(chunk);
+        const body = JSON.parse(Buffer.concat(chunks).toString());
+        assert.equal(body.parent, context.memo.name);
+        const comment = {
+          ...context.memo,
+          ...body,
+          name: `memos/${url.searchParams.get("memoId")}`,
+          creator: "users/bot",
+        };
+        comments.push(comment);
+        res
+          .writeHead(200, { "content-type": "application/json" })
+          .end(JSON.stringify(comment));
         return;
       }
       assert.equal(req.method, "GET", "模型预览不能修改 Memos");
@@ -143,12 +138,15 @@ async function fixture(
                   ],
                 }
               : path === "/api/memos"
-                ? { memos: [context.memo] }
-                : path.endsWith("/comments")
-                  ? { comments }
-                  : (comments.find(
-                      (comment) => comment.name === path.slice(5),
-                    ) ?? context.memo);
+                ? {
+                    memos:
+                      url.searchParams.get("filter") ===
+                      `parent == ${JSON.stringify(context.memo.name)}`
+                        ? comments
+                        : [context.memo],
+                  }
+                : (comments.find((comment) => comment.name === path.slice(5)) ??
+                  context.memo);
       res
         .writeHead(200, { "content-type": "application/json" })
         .end(JSON.stringify(body));
