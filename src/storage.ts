@@ -839,7 +839,7 @@ export class Storage {
           task,
           "comment",
           `${eventId}:comment`,
-          `目标已确认：${result.goal}\n\n${description}`,
+          `目标达成：${result.goal}\n\n${description}`,
           now,
         );
         this.#queue(
