@@ -45,10 +45,14 @@ export const resultSchema = obj({
   ),
   evidence: arr(
     obj({
-      snapshotId: str({ minLength: 1 }),
+      snapshotId: str({
+        minLength: 1,
+        description: "本轮 markdown 工具返回的快照 ID；历史轮次的 ID 无效",
+      }),
       quote: str({
         minLength: 1,
-        description: "逐字复制快照正文中的原文，不改写或省略拼接",
+        description:
+          "逐字复制该快照 markdown 输出中的连续原文",
       }),
     }),
   ),
@@ -90,15 +94,21 @@ export function validateResult(
   }
   for (const evidence of result.evidence) {
     const page = snapshots.find((item) => item.id === evidence.snapshotId);
+    if (!page)
+      throw new Error(
+        "结果证据无效：快照 ID 不属于本轮，只能用本轮工具返回的 ID",
+      );
     if (
-      !page ||
       page.httpStatus < 200 ||
       page.httpStatus >= 300 ||
       !page.text.trim() ||
-      page.text.includes("[truncated]") ||
-      !evidence.quote.trim() ||
-      !page.text.includes(evidence.quote)
+      page.text.includes("[truncated]")
     )
-      throw new Error("结果证据无效");
+      throw new Error("结果证据无效：该快照非 2xx、空白或已截断，不能作为证据");
+    if (!evidence.quote.trim()) throw new Error("结果证据无效：引文不能为空");
+    if (!page.text.includes(evidence.quote))
+      throw new Error(
+        "结果证据无效：引文不是快照原文，请从 markdown 输出连续逐字复制，不要改写、拼接或合并折行",
+      );
   }
 }
