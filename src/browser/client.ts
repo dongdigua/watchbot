@@ -1,9 +1,6 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import {
-  CallToolResultSchema,
-  type CallToolResult,
-} from "@modelcontextprotocol/sdk/types.js";
+import { CallToolResultSchema, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { assertAllowedUrl } from "./policy.ts";
 
 const readTools = new Set([
@@ -30,9 +27,7 @@ export async function openBrowser(
       const response = await fetch(input, {
         ...init,
         // 取消调查后仍需独立释放会话，不能让清理无限等待。
-        ...(init?.method === "DELETE"
-          ? { signal: AbortSignal.timeout(5000) }
-          : {}),
+        ...(init?.method === "DELETE" ? { signal: AbortSignal.timeout(5000) } : {}),
       });
       if (response.ok && init?.method === "POST" && !transport.sessionId) {
         const id = response.headers.get("mcp-session-id");
@@ -78,16 +73,18 @@ export async function openBrowser(
         assertCurrent();
         signal?.throwIfAborted();
         if (!available.has(name)) throw new Error("浏览工具未获授权");
-        const parameters = { ...args };
-        if ("url" in parameters) {
-          parameters.url = assertAllowedUrl(
-            parameters.url as string,
-            allowed,
-          ).href;
-        }
         // SDK 已按 CallToolResultSchema 解析；此处仅收窄其宽泛的返回联合类型。
         const result = (await client.callTool(
-          { name, arguments: parameters },
+          {
+            name,
+            arguments:
+              "url" in args
+                ? {
+                    ...args,
+                    url: assertAllowedUrl(args.url as string, allowed).href,
+                  }
+                : args,
+          },
           CallToolResultSchema,
           { signal },
         )) as CallToolResult;

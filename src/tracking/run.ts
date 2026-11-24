@@ -1,22 +1,14 @@
 import { bool, obj, str } from "@earendil-works/pi-schema";
-import { TEST_MODE } from "../runtime.ts";
+import { TEST_MODE } from "../config.ts";
 import { minimumInterval, normalizeCheckPlan } from "../scheduler.ts";
-import {
-  Agent,
-  type AgentTool,
-  type AgentToolResult,
-} from "@earendil-works/pi-agent-core";
+import { Agent, type AgentTool, type AgentToolResult } from "@earendil-works/pi-agent-core";
 import type { Model } from "@earendil-works/pi-ai";
 import { stream } from "@earendil-works/pi-ai/api/openai-responses";
 import { openBrowser } from "../browser/client.ts";
 import { browserTools, type PageSnapshot } from "../browser/tools.ts";
 import { taskSources } from "../browser/policy.ts";
 import type { ModelConfig } from "../config.ts";
-import {
-  investigationInput,
-  investigationPrompt,
-  type InvestigationContext,
-} from "./prompts.ts";
+import { investigationInput, investigationPrompt, type InvestigationContext } from "./prompts.ts";
 import { resultSchema, validateResult, type TrackingResult } from "./result.ts";
 
 export type InvestigationOutcome = {
@@ -31,6 +23,8 @@ export type InvestigationOutcome = {
     }
 );
 
+type Failure = Extract<InvestigationOutcome, { status: "failed" }>["reason"];
+
 export async function investigate(
   config: ModelConfig,
   context: InvestigationContext,
@@ -39,17 +33,6 @@ export async function investigate(
   signal?: AbortSignal,
   onLog?: (event: string, details: Record<string, unknown>) => void,
 ): Promise<InvestigationOutcome> {
-  let result: TrackingResult | undefined;
-  let skippedReason: string | undefined;
-  // shortcut: 旧任务缺少比较基线时先正常调查一次，需要免首次调查时再补迁移。
-  const reviewRequired = !!(
-    context.previousGoal &&
-    context.previousInput &&
-    context.canChangeGoal &&
-    (context.scheduledAt == null || context.scheduledAt > Date.now())
-  );
-  let httpStatus: number | undefined;
-  let snapshots: PageSnapshot[] = [];
   const model: Model<"openai-responses"> = {
     id: config.model,
     name: config.model,
@@ -63,20 +46,32 @@ export async function investigate(
     maxTokens: 0,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   };
-  let agent: Agent | undefined;
-  let browser: Awaited<ReturnType<typeof openBrowser>> | undefined;
-  let failure:
-    "request" | "cancelled" | "missing_result" | "browser_cleanup" | undefined;
-  function active(): void {
+  const active = () => {
     signal?.throwIfAborted();
     assertCurrent();
-  }
+  };
+  let result: TrackingResult | undefined;
+  let skippedReason: string | undefined;
+  let httpStatus: number | undefined;
+  let snapshots: PageSnapshot[] = [];
+  let failure: Failure | undefined;
+  let agent: Agent | undefined;
+  let browser: Awaited<ReturnType<typeof openBrowser>> | undefined;
+
   const abort = () => agent?.abort();
   signal?.addEventListener("abort", abort, { once: true });
   try {
     active();
     const sources = taskSources(context.memo, context.comments);
     const minInterval = minimumInterval(context.memo, context.comments);
+    // shortcut: 旧任务缺少比较基线时先正常调查一次，需要免首次调查时再补迁移。
+    const reviewRequired = !!(
+      context.previousGoal &&
+      context.previousInput &&
+      context.canChangeGoal &&
+      (context.scheduledAt == null || context.scheduledAt > Date.now())
+    );
+
     const finish: AgentTool<typeof resultSchema> = {
       name: "submit_result",
       label: "提交调查结果",
@@ -88,17 +83,10 @@ export async function investigate(
         if (result) throw new Error("本轮结果已经提交");
         if (!sources.urls.length && submitted.observation !== "needs_input")
           throw new Error("缺少正文或评论授权来源时必须请求补充");
-        validateResult(
-          submitted,
-          snapshots,
-          context.previousGoal,
-          context.canChangeGoal ?? true,
-        );
+        validateResult(submitted, snapshots, context.previousGoal, context.canChangeGoal ?? true);
         result = {
           ...submitted,
-          nextCheck:
-            submitted.nextCheck &&
-            normalizeCheckPlan(submitted.nextCheck, minInterval),
+          nextCheck: submitted.nextCheck && normalizeCheckPlan(submitted.nextCheck, minInterval),
         };
         return {
           content: [{ type: "text", text: "结果已接收，本轮结束" }],
@@ -107,19 +95,16 @@ export async function investigate(
         };
       },
     };
+
     let tools: AgentTool[] = [finish];
     async function investigationTools(): Promise<AgentTool[]> {
       if (!sources.urls.length) return [finish];
-      browser = await openBrowser(
-        browserEndpoint,
-        new Set(sources.hostnames),
-        active,
-        signal,
-      );
+      browser = await openBrowser(browserEndpoint, new Set(sources.hostnames), active, signal);
       const adapter = browserTools(browser);
       snapshots = adapter.snapshots;
       return [...adapter.tools, finish];
     }
+
     if (reviewRequired) {
       const reviewSchema = obj({
         investigate: bool({
@@ -192,9 +177,7 @@ export async function investigate(
       prepareNextTurnWithContext: async ({ context: current }) => ({
         context: { ...current, tools },
       }),
-      prepareRequest: async () => {
-        active();
-      },
+      prepareRequest: async () => active(),
       beforeToolCall: async () => {
         active();
         if (result || skippedReason)
@@ -207,37 +190,29 @@ export async function investigate(
     });
     if (onLog)
       agent.subscribe((event) => {
-        if (
-          event.type === "tool_execution_end" &&
-          event.toolName === "submit_result"
-        ) {
+        if (event.type === "tool_execution_end" && event.toolName === "submit_result") {
           const submission = event.result as AgentToolResult<unknown>;
           onLog("result_submission", {
             status: event.isError ? "rejected" : "accepted",
-            ...(event.isError
-              ? {
-                  reason: submission.content
-                    .filter((block) => block.type === "text")
-                    .map((block) => block.text)
-                    .join("\n"),
-                }
-              : {}),
+            ...(event.isError && {
+              reason: submission.content
+                .filter((block) => block.type === "text")
+                .map((block) => block.text)
+                .join("\n"),
+            }),
           });
           return;
         }
-        if (event.type !== "message_end" || event.message.role !== "assistant")
-          return;
+        if (event.type !== "message_end" || event.message.role !== "assistant") return;
         const content: Record<string, unknown>[] = [];
-        for (const block of event.message.content) {
-          if (block.type === "text")
-            content.push({ type: "text", text: block.text });
+        for (const block of event.message.content)
+          if (block.type === "text") content.push({ type: "text", text: block.text });
           else if (block.type === "toolCall" && block.name !== "submit_result")
             content.push({
               type: "toolCall",
               name: block.name,
               arguments: block.arguments,
             });
-        }
         if (content.length) onLog("model_output", { content });
       });
     await agent.prompt(investigationInput(context, Date.now()));
@@ -249,21 +224,19 @@ export async function investigate(
   } finally {
     signal?.removeEventListener("abort", abort);
     agent?.abort();
-    if (browser) {
+    if (browser)
       try {
         await browser.close();
       } catch {
         failure = "browser_cleanup";
       }
-    }
   }
-  if (!failure && skippedReason)
-    return { status: "skipped", reason: skippedReason, snapshots };
+  if (!failure && skippedReason) return { status: "skipped", reason: skippedReason, snapshots };
   if (failure || !result)
     return {
       status: "failed",
       reason: failure ?? "missing_result",
-      ...(httpStatus === undefined ? {} : { httpStatus }),
+      ...(httpStatus !== undefined && { httpStatus }),
       snapshots,
     };
   return { status: "submitted", result, snapshots };

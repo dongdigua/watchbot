@@ -3,11 +3,7 @@ import { once } from "node:events";
 import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test, type TestContext } from "node:test";
-import {
-  MemosClient,
-  MemosError,
-  type TrackingScope,
-} from "../src/memos/client.ts";
+import { MemosClient, MemosError, type TrackingScope } from "../src/memos/client.ts";
 
 const scope: TrackingScope = {
   space: "spaces/track",
@@ -29,10 +25,7 @@ type Reply = {
   status?: number;
   headers?: Record<string, string>;
 };
-async function fixture(
-  t: TestContext,
-  handler: (url: URL, req: IncomingMessage) => Reply,
-) {
+async function fixture(t: TestContext, handler: (url: URL, req: IncomingMessage) => Reply) {
   const requests: URL[] = [];
   const server = createServer((req, res) => {
     const url = new URL(req.url ?? "/", "http://fixture.test");
@@ -166,8 +159,7 @@ test("每页均限制 Space 和作者；不按标签筛选，完整分页后才�
 test("后续分页失败、重复游标及畸形结果不返回不完整任务集合", async (t) => {
   for (const kind of ["failure", "loop", "malformed"]) {
     const { client } = await fixture(t, (url) => {
-      if (kind === "malformed")
-        return { body: { memos: [{ ...task, parent: false }] } };
+      if (kind === "malformed") return { body: { memos: [{ ...task, parent: false }] } };
       if (!url.searchParams.get("pageToken"))
         return { body: { memos: [task], nextPageToken: "cursor" } };
       if (kind === "failure") return { status: 503 };
@@ -211,9 +203,7 @@ test("评论使用 parent 筛选并完整分页，不额外限制作者或 Space
     assert.equal(url.searchParams.get("pageToken"), "next-page");
     return {
       body: {
-        memos: [
-          { ...comment, name: "memos/author-reply", creator: scope.author },
-        ],
+        memos: [{ ...comment, name: "memos/author-reply", creator: scope.author }],
       },
     };
   });
@@ -235,10 +225,8 @@ test("评论列表允许空结果，拒绝其他父任务的评论或后续分�
         return { body: { memos: [], nextPageToken: "next-page" } };
       return { status: 503 };
     });
-    if (kind === "empty")
-      assert.deepEqual(await client.listComments(scope, parent), []);
-    else
-      await assert.rejects(client.listComments(scope, parent), /其他任务|503/);
+    if (kind === "empty") assert.deepEqual(await client.listComments(scope, parent), []);
+    else await assert.rejects(client.listComments(scope, parent), /其他任务|503/);
   }
 });
 
@@ -258,10 +246,7 @@ test("阻止资源路径注入与重定向，错误不携带服务地址、凭�
     headers: { location: "http://untrusted.invalid/" },
     body: { secret: "test-secret" },
   }));
-  await assert.rejects(
-    client.getTask(scope, "memos/../../auth/me"),
-    /资源标识无效/,
-  );
+  await assert.rejects(client.getTask(scope, "memos/../../auth/me"), /资源标识无效/);
   assert.equal(requests.length, 0);
   await assert.rejects(client.listTasks(scope), (error: unknown) => {
     assert.ok(error instanceof MemosError);
@@ -283,18 +268,9 @@ test("失败请求保留方法与相对路径，不包含地址、查询参数�
   const operations = [
     [() => client.listTasks(scope), "GET api/memos"],
     [() => client.getTask(scope, task.name), "GET api/memos/product"],
+    [() => client.listComments(scope, { ...task, parent: "", updateTime: "" }), "GET api/memos"],
     [
-      () => client.listComments(scope, { ...task, parent: "", updateTime: "" }),
-      "GET api/memos",
-    ],
-    [
-      () =>
-        client.createComment(
-          scope,
-          { ...task, parent: "", updateTime: "" },
-          id,
-          "测试",
-        ),
+      () => client.createComment(scope, { ...task, parent: "", updateTime: "" }, id, "测试"),
       "POST api/memos",
     ],
   ] as const;

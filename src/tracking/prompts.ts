@@ -37,16 +37,13 @@ export interface InvestigationContext {
   scheduledAt?: number | null;
 }
 
-export function taskInput(
-  context: Pick<InvestigationContext, "memo" | "comments">,
-): TaskInput {
+export function taskInput(context: Pick<InvestigationContext, "memo" | "comments">): TaskInput {
   return {
     body: context.memo.content,
     authorComments: (context.comments ?? [])
       .filter(
         (comment) =>
-          comment.creator === context.memo.creator &&
-          comment.parent === context.memo.name,
+          comment.creator === context.memo.creator && comment.parent === context.memo.name,
       )
       .map((comment) => ({
         uid: comment.name,
@@ -56,11 +53,9 @@ export function taskInput(
   };
 }
 
-export function investigationInput(
-  context: InvestigationContext,
-  now: number,
-): string {
+export function investigationInput(context: InvestigationContext, now: number): string {
   const sources = taskSources(context.memo, context.comments);
+  const allowed = new Set(sources.hostnames);
   const input = taskInput(context);
   return JSON.stringify({
     task: context.memo.name,
@@ -76,7 +71,7 @@ export function investigationInput(
     history: context.history ?? [],
     knownSources: (context.knownSources ?? []).filter((value) => {
       try {
-        assertAllowedUrl(value, new Set(sources.hostnames));
+        assertAllowedUrl(value, allowed);
         return true;
       } catch {
         return false;

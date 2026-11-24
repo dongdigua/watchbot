@@ -1,109 +1,21 @@
-import { stripVTControlCharacters } from "node:util";
-import { loadModelConfig } from "./config.ts";
+import { loadModelConfig, TEST_MODE } from "./config.ts";
 import { MemosClient, MemosError } from "./memos/client.ts";
 import { MemosSync } from "./memos/sync.ts";
 import { Storage, retryDelay, type Run, type Task } from "./storage.ts";
 import { investigate } from "./tracking/run.ts";
-import { GotifyClient } from "./delivery/gotify.ts";
-import { deliverPending } from "./delivery/worker.ts";
-import { TEST_MODE } from "./runtime.ts";
-
-const privateLogValues = [
-  "MEMOS_URL",
-  "MEMOS_API_KEY",
-  "GOTIFY_URL",
-  "GOTIFY_API_KEY",
-  "OPENAI_BASE_URL",
-  "OPENAI_API_KEY",
-  "LIGHTPANDA_MCP_URL",
-]
-  .flatMap((name) => {
-    const value = process.env[name];
-    if (!value) return [];
-    if (name.endsWith("URL")) {
-      try {
-        const url = new URL(value);
-        if (["http:", "https:"].includes(url.protocol))
-          return [value, url.origin];
-      } catch {
-        // 配置错误由启动校验报告。
-      }
-    }
-    return [value];
-  })
-  .sort((a, b) => b.length - a.length);
-
-function redact(text: string): string {
-  return privateLogValues.reduce(
-    (value, secret) => value.replaceAll(secret, "[REDACTED]"),
-    text,
-  );
-}
-
-function formatValue(value: unknown): string {
-  const text =
-    typeof value === "string"
-      ? redact(value)
-      : JSON.stringify(value, (_key, item: unknown) =>
-          typeof item === "string" ? redact(item) : item,
-        );
-  return stripVTControlCharacters(text ?? "")
-    .replace(/\r\n?/g, "\n")
-    .replaceAll("\n", "\n    ");
-}
-
-function log(event: string, details: Record<string, unknown> = {}): void {
-  const fields = Object.entries(details).filter(
-    ([, value]) => value !== undefined,
-  );
-  const summary = fields
-    .filter(([, value]) => value === null || typeof value !== "object")
-    .map(
-      ([key, value]) =>
-        `${key}=${JSON.stringify(typeof value === "string" ? redact(value) : value)}`,
-    )
-    .join(" ");
-  const expanded = fields.flatMap(([key, value]) => {
-    if (value === null || typeof value !== "object") return [];
-    if (key === "content" && Array.isArray(value))
-      return value.map((block) =>
-        block.type === "text"
-          ? `  text: ${formatValue(block.text)}`
-          : `  tool ${block.name} ${formatValue(block.arguments)}`,
-      );
-    return Object.entries(value).map(
-      ([name, item]) => `  ${key}.${name}: ${formatValue(item)}`,
-    );
-  });
-  const message = [
-    `${new Date().toISOString()} ${event}${summary ? ` ${summary}` : ""}`,
-    ...expanded,
-  ]
-    .join("\n")
-    .split("\n")
-    .filter((line) => line.trim())
-    .join("\n");
-  console.log(redact(message));
-}
+import { GotifyClient, deliverPending } from "./delivery.ts";
+import { log } from "./log.ts";
 
 let startupStage = "model_config";
 
 async function main(): Promise<void> {
   const model = loadModelConfig();
   startupStage = "memos_config";
-  const memos = new MemosClient(
-    process.env.MEMOS_URL ?? "",
-    process.env.MEMOS_API_KEY ?? "",
-  );
+  const memos = new MemosClient(process.env.MEMOS_URL ?? "", process.env.MEMOS_API_KEY ?? "");
   startupStage = "gotify_config";
-  const gotify = new GotifyClient(
-    process.env.GOTIFY_URL ?? "",
-    process.env.GOTIFY_API_KEY ?? "",
-  );
+  const gotify = new GotifyClient(process.env.GOTIFY_URL ?? "", process.env.GOTIFY_API_KEY ?? "");
   startupStage = "browser_config";
-  const endpoint = new URL(
-    process.env.LIGHTPANDA_MCP_URL ?? "http://127.0.0.1:8000/mcp",
-  );
+  const endpoint = new URL(process.env.LIGHTPANDA_MCP_URL ?? "http://127.0.0.1:8000/mcp");
   startupStage = "storage";
   const storage = new Storage("data/tracker.sqlite");
   const controller = new AbortController();
@@ -121,72 +33,25 @@ async function main(): Promise<void> {
     signal.addEventListener("abort", () => sync.cancelAll(), { once: true });
 
     let syncFailures = 0;
-    async function permissions(task: Task): Promise<void> {
-      for (const comment of storage.ownComments(task.name)) {
-        const visibility = task.memo.visibility;
-        const space = task.memo.space;
-        if (comment.visibility === visibility && comment.space === space)
-          continue;
-        try {
-          const updated = await memos.setCommentPermissions(
-            scope,
-            comment,
-            space,
-            visibility,
-            signal,
-          );
-          storage.rememberOwnComment(task.name, updated);
-        } catch (error) {
-          if (error instanceof MemosError && error.status === 404) {
-            storage.forgetOwnComment(task.name, comment.name);
-            continue;
-          }
-          throw error;
-        }
-      }
-    }
-
-    let prepareQueue: Promise<unknown> = Promise.resolve();
-    function serial<T>(operation: () => Promise<T>): Promise<T> {
-      const result = prepareQueue.then(operation);
-      prepareQueue = result.catch(() => {});
-      return result;
-    }
     function prepare(name: string): Promise<Task | undefined> {
-      return serial(() => prepareCurrent(name));
-    }
-    async function prepareCurrent(name: string): Promise<Task | undefined> {
-      try {
-        let task = await sync.revalidate(name, Date.now(), signal);
-        if (!task) return;
-        const comments = await memos.listComments(scope, task.memo, signal);
-        sync.comments(task, comments, Date.now());
-        task = storage.getTask(name)!;
-        await permissions(task);
-        return task;
-      } catch (error) {
-        const task = storage.getTask(name);
-        if (task) {
-          sync.suspend(name);
-          if (syncFailures === 0)
-            nextSync = Math.min(nextSync, Date.now() + 60_000);
-        }
+      return sync.prepare(name, Date.now(), signal).catch((error) => {
+        if (storage.getTask(name) && syncFailures === 0)
+          nextSync = Math.min(nextSync, Date.now() + 60_000);
         throw error;
-      }
+      });
     }
 
     let nextSync = 0;
     async function synchronize(): Promise<void> {
       try {
-        await serial(() => sync.poll(Date.now(), signal));
+        await sync.poll(Date.now(), signal);
         for (const task of storage.listTasks()) {
           if (task.state !== "inactive") await prepare(task.name);
         }
         syncFailures = 0;
         nextSync = Date.now() + 60 * 60_000;
         log("synced", {
-          tasks: storage.listTasks().filter((task) => task.state !== "inactive")
-            .length,
+          tasks: storage.listTasks().filter((task) => task.state !== "inactive").length,
         });
       } catch (error) {
         const retryInMs = retryDelay(syncFailures++);
@@ -277,12 +142,7 @@ async function main(): Promise<void> {
           });
           throw new Error("调查未提交有效结果");
         }
-        storage.completeRun(
-          run.id,
-          outcome.result,
-          outcome.snapshots,
-          Date.now(),
-        );
+        storage.completeRun(run.id, outcome.result, outcome.snapshots, Date.now());
         const updated = storage.getTask(task.name)!;
         log("investigation_finished", {
           task: task.name,
@@ -308,19 +168,13 @@ async function main(): Promise<void> {
             log("investigation_cancelled", {
               task: run.task,
               run: run.id,
-              httpStatus:
-                error instanceof MemosError ? error.status : undefined,
+              httpStatus: error instanceof MemosError ? error.status : undefined,
               request: error instanceof MemosError ? error.request : undefined,
               error: error instanceof MemosError ? error.message : undefined,
             });
           } else {
             const failures = storage.failureCount(run.task);
-            storage.failRun(
-              run.id,
-              "model",
-              Date.now(),
-              Date.now() + retryDelay(failures),
-            );
+            storage.failRun(run.id, "model", Date.now(), Date.now() + retryDelay(failures));
             storage.noteFailure(task, Date.now());
             log("investigation_retry", { task: run.task, run: run.id });
           }
@@ -330,52 +184,29 @@ async function main(): Promise<void> {
       }
     }
 
-    let syncing = false;
-    let running = false;
-    let delivering = false;
-    function launch(operation: () => Promise<void>, done: () => void): void {
+    const busy = new Set<string>();
+    function launch(key: string, operation: () => Promise<void>): void {
+      if (busy.has(key)) return;
+      busy.add(key);
       const promise = operation()
         .catch(() => {
           log("operation_retry");
         })
         .finally(() => {
+          busy.delete(key);
           pending.delete(promise);
-          done();
         });
       pending.add(promise);
     }
     function tick(): void {
       if (signal.aborted) return;
-      if (!syncing && Date.now() >= nextSync) {
-        syncing = true;
-        launch(synchronize, () => {
-          syncing = false;
-        });
-        return;
-      }
-      if (syncing) return;
-      if (!running) {
+      if (Date.now() >= nextSync) return launch("sync", synchronize);
+      if (busy.has("sync")) return;
+      if (!busy.has("run")) {
         const run = storage.claimDue(Date.now());
-        if (run) {
-          running = true;
-          launch(
-            () => runDue(run),
-            () => {
-              running = false;
-            },
-          );
-        }
+        if (run) launch("run", () => runDue(run));
       }
-      if (!delivering) {
-        delivering = true;
-        launch(
-          () =>
-            deliverPending(storage, memos, gotify, scope, prepare, signal, log),
-          () => {
-            delivering = false;
-          },
-        );
-      }
+      launch("deliver", () => deliverPending(storage, memos, gotify, scope, prepare, signal, log));
     }
     await synchronize();
     log("started", { testMode: TEST_MODE });

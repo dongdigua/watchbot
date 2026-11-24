@@ -12,10 +12,7 @@ import type { AddressInfo } from "node:net";
 import { test, type TestContext } from "node:test";
 import { loadModelConfig } from "../src/config.ts";
 import { investigate } from "../src/tracking/run.ts";
-import {
-  investigationInput,
-  type InvestigationContext,
-} from "../src/tracking/prompts.ts";
+import { investigationInput, type InvestigationContext } from "../src/tracking/prompts.ts";
 import type { TrackingResult } from "../src/tracking/result.ts";
 
 type Call = { name: string; args: Record<string, unknown> };
@@ -119,9 +116,7 @@ async function fixture(
           creator: "users/bot",
         };
         comments.push(comment);
-        res
-          .writeHead(200, { "content-type": "application/json" })
-          .end(JSON.stringify(comment));
+        res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(comment));
         return;
       }
       assert.equal(req.method, "GET", "模型预览不能修改 Memos");
@@ -145,11 +140,8 @@ async function fixture(
                         ? comments
                         : [context.memo],
                   }
-                : (comments.find((comment) => comment.name === path.slice(5)) ??
-                  context.memo);
-      res
-        .writeHead(200, { "content-type": "application/json" })
-        .end(JSON.stringify(body));
+                : (comments.find((comment) => comment.name === path.slice(5)) ?? context.memo);
+      res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(body));
       return;
     }
     const chunks: Buffer[] = [];
@@ -219,11 +211,7 @@ async function fixture(
       return;
     }
     assert.equal(req.url, "/mcp");
-    assert.equal(
-      req.headers.authorization,
-      undefined,
-      "浏览器不得收到模型密钥",
-    );
+    assert.equal(req.headers.authorization, undefined, "浏览器不得收到模型密钥");
     if (payload.id === undefined) {
       res.writeHead(202).end();
       return;
@@ -276,10 +264,7 @@ async function fixture(
           content: [
             {
               type: "text",
-              text:
-                options.movingUrl && urlReads++
-                  ? "https://redirect.example/changed"
-                  : finalUrl,
+              text: options.movingUrl && urlReads++ ? "https://redirect.example/changed" : finalUrl,
             },
           ],
         };
@@ -406,19 +391,13 @@ test("相关改动先判断，再开放浏览工具沿用同一 agent 调查", a
         };
       }
       if (index === 1) {
-        assert.ok(
-          (payload.tools as { name: string }[]).some(
-            (tool) => tool.name === "goto",
-          ),
-        );
+        assert.ok((payload.tools as { name: string }[]).some((tool) => tool.name === "goto"));
         return { calls: readCalls };
       }
       return submit({
         ...uncertain,
         goalChange: "same",
-        evidence: [
-          { snapshotId: snapshotId(payload), quote: "Available to buy now." },
-        ],
+        evidence: [{ snapshotId: snapshotId(payload), quote: "Available to buy now." }],
       });
     },
     { onBrowser: () => assert.equal(reviewed, true) },
@@ -449,11 +428,7 @@ test("原检查时间已到时直接执行计划内调查；判断失败不开�
     scheduledAt: Date.now() - 1000,
   };
   const due = await fixture(t, (payload) => {
-    assert.ok(
-      !(payload.tools as { name: string }[]).some(
-        (tool) => tool.name === "review_change",
-      ),
-    );
+    assert.ok(!(payload.tools as { name: string }[]).some((tool) => tool.name === "review_change"));
     return submit({ ...uncertain, goalChange: "same" });
   });
   assert.equal(
@@ -520,9 +495,7 @@ test("实际 Responses SSE 与 MCP 工具循环：透传 reasoning，校验本�
           },
           nextCheck: null,
           summary: "已开放购买",
-          evidence: [
-            { snapshotId: snapshotId(payload), quote: "Available to buy now." },
-          ],
+          evidence: [{ snapshotId: snapshotId(payload), quote: "Available to buy now." }],
         }),
   );
   const outcome = await investigate(f.config, context, f.endpoint, () => {});
@@ -541,9 +514,7 @@ test("实际 Responses SSE 与 MCP 工具循环：透传 reasoning，校验本�
   const wire = JSON.stringify(f.requests);
   assert.ok(!wire.includes("test-model-key"));
   assert.ok(!wire.includes(f.config.baseUrl));
-  const names = (f.requests[0].tools as { name: string }[]).map(
-    (tool) => tool.name,
-  );
+  const names = (f.requests[0].tools as { name: string }[]).map((tool) => tool.name);
   assert.ok(!names.includes("evaluate") && !names.includes("search"));
   assert.deepEqual(
     f.calls.map((call) => call.name),
@@ -563,9 +534,7 @@ test("伪造快照和改写引文被拒绝，模型可以在下一轮修正；�
     if (index === 2)
       return submit({
         ...uncertain,
-        evidence: [
-          { snapshotId: snapshotId(payload), quote: "Fabricated quote" },
-        ],
+        evidence: [{ snapshotId: snapshotId(payload), quote: "Fabricated quote" }],
       });
     return submit({
       ...uncertain,
@@ -583,12 +552,9 @@ test("伪造快照和改写引文被拒绝，模型可以在下一轮修正；�
     (event, details) => events.push({ event, details }),
   );
   assert.equal(outcome.status, "submitted");
-  if (outcome.status === "submitted")
-    assert.equal(outcome.result.nextCheck?.interval, "12h");
+  if (outcome.status === "submitted") assert.equal(outcome.result.nextCheck?.interval, "12h");
   assert.equal(f.requests.length, 4);
-  const submissions = events.filter(
-    (entry) => entry.event === "result_submission",
-  );
+  const submissions = events.filter((entry) => entry.event === "result_submission");
   assert.deepEqual(
     submissions.map((entry) => entry.details.status),
     ["rejected", "rejected", "accepted"],
@@ -612,8 +578,7 @@ test("无效时长被拒绝后模型可修正，组合时长保留到提交结�
   );
   const outcome = await investigate(f.config, context, f.endpoint, () => {});
   assert.equal(outcome.status, "submitted");
-  if (outcome.status === "submitted")
-    assert.equal(outcome.result.nextCheck?.interval, "13h30m");
+  if (outcome.status === "submitted") assert.equal(outcome.result.nextCheck?.interval, "13h30m");
   assert.equal(f.requests.length, 2);
   assert.match(JSON.stringify(f.requests[1].input), /有效间隔/);
 });
@@ -644,8 +609,7 @@ test("模型接收作者指定的下限，提交短周期时按该下限收敛",
   );
   const outcome = await investigate(f.config, current, f.endpoint, () => {});
   assert.equal(outcome.status, "submitted");
-  if (outcome.status === "submitted")
-    assert.equal(outcome.result.nextCheck?.interval, "5m");
+  if (outcome.status === "submitted") assert.equal(outcome.result.nextCheck?.interval, "5m");
 });
 
 test("工具参数走框架原生 Schema；无效参数和越权导航不发给浏览器", async (t) => {
@@ -742,9 +706,7 @@ test("读取工具的 url 先受限导航，HTTP 错误、空白、截断或读�
       "无效页面不暴露可引用快照 ID",
     );
     assert.equal(f.calls[0].name, "goto");
-    assert.ok(
-      !("url" in f.calls.find((call) => call.name === "markdown")!.args),
-    );
+    assert.ok(!("url" in f.calls.find((call) => call.name === "markdown")!.args));
   }
 });
 
@@ -780,9 +742,7 @@ test("只接受结构化提交，普通文本或畸形提交不冒充成功", as
     { text: '{"observation":"satisfied"}' },
     { calls: [{ name: "submit_result", args: { observation: "satisfied" } }] },
   ]) {
-    const f = await fixture(t, (_payload, index) =>
-      index === 0 ? reply : { text: "完成" },
-    );
+    const f = await fixture(t, (_payload, index) => (index === 0 ? reply : { text: "完成" }));
     const outcome = await investigate(f.config, context, f.endpoint, () => {});
     assert.equal(outcome.status, "failed");
     assert.equal(f.deleted.length, 1);
@@ -810,13 +770,8 @@ test("网关管理限额：不截断上下文或正文，不限制轮数、页�
   assert.equal(f.requests.length, 4);
   assert.equal(f.calls.filter((call) => call.name === "goto").length, 3);
   assert.equal(outcome.snapshots[0].text, page);
-  assert.equal(
-    f.calls.find((call) => call.name === "markdown")?.args.maxBytes,
-    undefined,
-  );
-  assert.ok(
-    f.requests.every((request) => request.max_output_tokens === undefined),
-  );
+  assert.equal(f.calls.find((call) => call.name === "markdown")?.args.maxBytes, undefined);
+  assert.ok(f.requests.every((request) => request.max_output_tokens === undefined));
 });
 
 test("撤销修订和取消可中断模型请求，旧结果不能成功且远端会话被释放", async (t) => {
@@ -826,14 +781,9 @@ test("撤销修订和取消可中断模型请求，旧结果不能成功且远�
       current = false;
     },
   });
-  const stale = await investigate(
-    revision.config,
-    context,
-    revision.endpoint,
-    () => {
-      if (!current) throw new Error("changed");
-    },
-  );
+  const stale = await investigate(revision.config, context, revision.endpoint, () => {
+    if (!current) throw new Error("changed");
+  });
   assert.equal(stale.status, "failed");
   assert.equal(stale.snapshots.length, 0);
   assert.equal(revision.deleted.length, 1);
@@ -850,8 +800,7 @@ test("撤销修订和取消可中断模型请求，旧结果不能成功且远�
     controller.signal,
   );
   assert.equal(cancelledOutcome.status, "failed");
-  if (cancelledOutcome.status === "failed")
-    assert.equal(cancelledOutcome.reason, "cancelled");
+  if (cancelledOutcome.status === "failed") assert.equal(cancelledOutcome.reason, "cancelled");
   assert.equal(cancelled.deleted.length, 1);
 });
 
@@ -881,9 +830,7 @@ test("单任务预览命令使用独立环境跑通只读 Memos、模型和浏�
   const f = await fixture(
     t,
     (_payload, index) =>
-      index === 0
-        ? { calls: [{ name: "goto", args: { url } }] }
-        : submit(uncertain),
+      index === 0 ? { calls: [{ name: "goto", args: { url } }] } : submit(uncertain),
     {
       authorComments: [
         {
@@ -897,10 +844,7 @@ test("单任务预览命令使用独立环境跑通只读 Memos、模型和浏�
   );
   const { stdout, stderr } = await promisify(execFile)(
     process.execPath,
-    [
-      fileURLToPath(new URL("../src/model-check.js", import.meta.url)),
-      "memos/product",
-    ],
+    [fileURLToPath(new URL("../src/model-check.js", import.meta.url)), "memos/product"],
     {
       env: {
         PATH: process.env.PATH,
@@ -943,11 +887,7 @@ test("完整常驻入口：调查与交付可恢复；完成后无关评论只�
   const f = await fixture(
     t,
     (payload, index) => {
-      if (
-        (payload.tools as { name: string }[]).some(
-          (tool) => tool.name === "review_change",
-        )
-      )
+      if ((payload.tools as { name: string }[]).some((tool) => tool.name === "review_change"))
         return {
           calls: [
             {
@@ -1012,14 +952,9 @@ test("完整常驻入口：调查与交付可恢复；完成后无关评论只�
     let timeout: NodeJS.Timeout | undefined;
     try {
       await new Promise<void>((resolve, reject) => {
-        timeout = setTimeout(
-          () => reject(new Error(`service timed out: ${output}`)),
-          10000,
-        );
+        timeout = setTimeout(() => reject(new Error(`service timed out: ${output}`)), 10000);
         child.once("error", reject);
-        child.once("exit", () =>
-          reject(new Error(`service exited: ${output}`)),
-        );
+        child.once("exit", () => reject(new Error(`service exited: ${output}`)));
         child.stdout.on("data", (chunk) => {
           output += chunk;
           for (const line of output.split("\n")) {
@@ -1049,32 +984,20 @@ test("完整常驻入口：调查与交付可恢复；完成后无关评论只�
   const output = await runUntil("delivered");
   assert.ok(output.includes('observation="satisfied"'));
   const entries = output.split(/(?=^\d{4}-\d{2}-\d{2}T)/m);
-  const finished = entries.find((entry) =>
-    /^\S+ investigation_finished /.test(entry),
-  )!;
+  const finished = entries.find((entry) => /^\S+ investigation_finished /.test(entry))!;
   assert.match(finished, /\n {2}result.observation: satisfied\n/);
   assert.match(finished, /\n {2}result.nextCheck: null\n/);
   assert.match(finished, /"quote":"Available to buy now\."/);
-  assert.match(
-    finished,
-    /summary: 已开放购买；调试回显 \[REDACTED\] \[REDACTED\] \[REDACTED\]/,
-  );
-  const modelOutputs = entries.filter((entry) =>
-    /^\S+ model_output /.test(entry),
-  );
+  assert.match(finished, /summary: 已开放购买；调试回显 \[REDACTED\] \[REDACTED\] \[REDACTED\]/);
+  const modelOutputs = entries.filter((entry) => /^\S+ model_output /.test(entry));
   assert.equal(modelOutputs.length, 1);
   for (const entry of modelOutputs) {
     for (const key of ["task", "revision", "run"]) {
-      const identity = finished.match(
-        new RegExp(`\\b${key}=(?:"[^"]*"|\\S+)`),
-      )![0];
+      const identity = finished.match(new RegExp(`\\b${key}=(?:"[^"]*"|\\S+)`))![0];
       assert.ok(entry.includes(identity));
     }
   }
-  assert.match(
-    output,
-    /text: 先读取页面。调试回显 \[REDACTED\] \[REDACTED\]\n\s+再检查购买状态。/,
-  );
+  assert.match(output, /text: 先读取页面。调试回显 \[REDACTED\] \[REDACTED\]\n\s+再检查购买状态。/);
   assert.ok(!output.includes("\u001b"));
   assert.ok(!/\n[ \t]*\n/.test(output), "日志不应包含空白分隔行");
   assert.ok(!/^\s+(?:content|type|id|name|arguments):/m.test(output));
@@ -1085,19 +1008,14 @@ test("完整常驻入口：调查与交付可恢复；完成后无关评论只�
   assert.ok(!output.includes("tool submit_result"));
   assert.match(output, /result_submission .*status="accepted"/);
   assert.equal(output.match(/已开放购买；调试回显/g)?.length, 1);
-  assert.match(
-    output,
-    /tool goto \{"url":"https:\/\/example.com\/product"\}$/m,
-  );
+  assert.match(output, /tool goto \{"url":"https:\/\/example.com\/product"\}$/m);
   assert.ok(!/\bcall_[\w-]+/.test(output), "日志不应包含 toolCall ID");
   assert.equal(f.comments.length, 1);
   assert.equal(f.comments[0].space, context.memo.space);
   assert.equal(f.comments[0].visibility, context.memo.visibility);
   assert.equal(f.notifications[0].title, "正式开售啦");
   assert.ok(f.notifications[0].message.startsWith("已开放购买；调试回显"));
-  assert.ok(
-    f.notifications[0].message.includes("https://redirect.example/product"),
-  );
+  assert.ok(f.notifications[0].message.includes("https://redirect.example/product"));
   assert.ok(f.notifications[0].message.includes("> Available to buy now."));
   assert.equal(f.requests.length, 2);
   assert.equal(f.deleted.length, 1);

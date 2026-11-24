@@ -1,11 +1,4 @@
-import {
-  arr,
-  nullable,
-  obj,
-  oneOf,
-  str,
-  type Static,
-} from "@earendil-works/pi-schema";
+import { arr, nullable, obj, oneOf, str, type Static } from "@earendil-works/pi-schema";
 import { normalizeCheckPlan } from "../scheduler.ts";
 import type { PageSnapshot } from "../browser/tools.ts";
 
@@ -51,8 +44,7 @@ export const resultSchema = obj({
       }),
       quote: str({
         minLength: 1,
-        description:
-          "逐字复制该快照 markdown 输出中的连续原文",
+        description: "逐字复制该快照 markdown 输出中的连续原文",
       }),
     }),
   ),
@@ -66,12 +58,10 @@ export function validateResult(
   previousGoal: { description: string; completed: boolean } | undefined,
   canChangeGoal: boolean,
 ): void {
-  if (!result.goal.trim() || !result.summary.trim())
-    throw new Error("目标与结论不能为空");
+  if (!result.goal.trim() || !result.summary.trim()) throw new Error("目标与结论不能为空");
   if (previousGoal && !canChangeGoal && result.goalChange !== "same")
     throw new Error("没有用户修订不能改变目标");
-  if (result.goalChange === "same" && !previousGoal)
-    throw new Error("首次目标不能为 same");
+  if (result.goalChange === "same" && !previousGoal) throw new Error("首次目标不能为 same");
   if (result.goalChange === "unclear" && result.observation !== "needs_input")
     throw new Error("目标不明必须待补充");
   if (result.observation === "needs_input") {
@@ -81,8 +71,7 @@ export function validateResult(
     throw new Error("非待补充结果不应包含问题");
   }
   if (result.observation === "satisfied") {
-    if (!result.notification?.title.trim())
-      throw new Error("确认结果缺少 Gotify 标题");
+    if (!result.notification?.title.trim()) throw new Error("确认结果缺少 Gotify 标题");
     if (!result.evidence.length || result.nextCheck !== null)
       throw new Error("确认事件必须有本轮证据，完成后不再安排检查");
   } else if (result.notification !== null) {
@@ -94,10 +83,7 @@ export function validateResult(
   }
   for (const evidence of result.evidence) {
     const page = snapshots.find((item) => item.id === evidence.snapshotId);
-    if (!page)
-      throw new Error(
-        "结果证据无效：快照 ID 不属于本轮，只能用本轮工具返回的 ID",
-      );
+    if (!page) throw new Error("结果证据无效：快照 ID 不属于本轮，只能用本轮工具返回的 ID");
     if (
       page.httpStatus < 200 ||
       page.httpStatus >= 300 ||

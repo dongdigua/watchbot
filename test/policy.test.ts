@@ -30,13 +30,10 @@ test("从 Markdown、自动链接和裸链接提取来源，清理尾部标点�
 });
 
 test("国际化域名和默认 HTTPS 端口采用标准 URL 规范化", () => {
-  assert.deepEqual(
-    extractSources("https://例子.测试:443/ https://EXAMPLE.com:443/"),
-    {
-      urls: ["https://xn--fsqu00a.xn--0zwm56d/", "https://example.com/"],
-      hostnames: ["xn--fsqu00a.xn--0zwm56d", "example.com"],
-    },
-  );
+  assert.deepEqual(extractSources("https://例子.测试:443/ https://EXAMPLE.com:443/"), {
+    urls: ["https://xn--fsqu00a.xn--0zwm56d/", "https://example.com/"],
+    hostnames: ["xn--fsqu00a.xn--0zwm56d", "example.com"],
+  });
 });
 
 test("拒绝凭据、IP 字面量、非 HTTPS 协议、其他端口及无效主机名", () => {
@@ -57,13 +54,10 @@ test("拒绝凭据、IP 字面量、非 HTTPS 协议、其他端口及无效主�
   ]) {
     assert.equal(parseSourceUrl(url), undefined, url);
   }
-  assert.deepEqual(
-    extractSources("没有链接 http://example.com/ https://127.0.0.1/"),
-    {
-      urls: [],
-      hostnames: [],
-    },
-  );
+  assert.deepEqual(extractSources("没有链接 http://example.com/ https://127.0.0.1/"), {
+    urls: [],
+    hostnames: [],
+  });
 });
 
 test("正文与原作者评论共同授权，其他作者、机器人和其他任务的评论不扩权", () => {
@@ -82,8 +76,7 @@ test("正文与原作者评论共同授权，其他作者、机器人和其他�
     ...memo,
     name: "memos/comment",
     parent: memo.name,
-    content:
-      "https://new.example/path https://example.com/ http://invalid.example/",
+    content: "https://new.example/path https://example.com/ http://invalid.example/",
   };
   assert.deepEqual(
     taskSources(memo, [
@@ -105,10 +98,7 @@ test("正文与原作者评论共同授权，其他作者、机器人和其他�
 
 test("根域、www 和子域精确区分；URL 参数中的域名不授权", () => {
   const allowed = new Set(["example.com"]);
-  assert.equal(
-    assertAllowedUrl("https://EXAMPLE.com:443/other", allowed).hostname,
-    "example.com",
-  );
+  assert.equal(assertAllowedUrl("https://EXAMPLE.com:443/other", allowed).hostname, "example.com");
   for (const url of [
     "https://www.example.com/",
     "https://api.example.com/",

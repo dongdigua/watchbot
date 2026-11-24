@@ -84,9 +84,7 @@ async function fixture(
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   return {
-    endpoint: new URL(
-      `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`,
-    ),
+    endpoint: new URL(`http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`),
     calls,
     deleted,
     initialized,
@@ -116,10 +114,7 @@ test("HTTP MCP 复用原生 Schema；主动 URL 越权不发出调用，自动�
       const result = await browser.callTool("goto", {
         url: "https://EXAMPLE.com:443/start",
       });
-      assert.equal(
-        result.structuredContent?.url,
-        "https://redirect.example/evidence",
-      );
+      assert.equal(result.structuredContent?.url, "https://redirect.example/evidence");
       await browser.callTool("markdown");
       for (const name of ["goto", "markdown"]) {
         await assert.rejects(
@@ -127,19 +122,14 @@ test("HTTP MCP 复用原生 Schema；主动 URL 越权不发出调用，自动�
           /主机名授权/,
         );
       }
-      await assert.rejects(
-        browser.callTool("markdown", { url: null }),
-        /主机名授权/,
-      );
+      await assert.rejects(browser.callTool("markdown", { url: null }), /主机名授权/);
       await assert.rejects(browser.callTool("evaluate"), /未获授权/);
       await assert.rejects(browser.callTool("session_close"), /未获授权/);
       assert.equal(server.calls.length, 2);
       assert.deepEqual(server.calls[0].args, {
         url: "https://example.com/start",
       });
-      assert.ok(
-        server.calls.every((call) => call.session === server.initialized[0]),
-      );
+      assert.ok(server.calls.every((call) => call.session === server.initialized[0]));
     } finally {
       await browser.close();
     }
@@ -159,12 +149,7 @@ test("每个任务新建独立 HTTP 会话；修订撤销和取消后不再发�
     const first = await openBrowser(server.endpoint, hostnames, () => {
       if (!current) throw new Error("修订已撤销");
     });
-    const second = await openBrowser(
-      server.endpoint,
-      hostnames,
-      () => {},
-      controller.signal,
-    );
+    const second = await openBrowser(server.endpoint, hostnames, () => {}, controller.signal);
     try {
       assert.notEqual(server.initialized[0], server.initialized[1]);
       current = false;

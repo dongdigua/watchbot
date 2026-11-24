@@ -13,8 +13,7 @@ import { Storage } from "../src/storage.ts";
 import { DAY_MS } from "../src/scheduler.ts";
 import type { Memo, TrackingScope } from "../src/memos/client.ts";
 import { MemosClient } from "../src/memos/client.ts";
-import { GotifyClient, GotifyError } from "../src/delivery/gotify.ts";
-import { deliverPending } from "../src/delivery/worker.ts";
+import { deliverPending, GotifyClient, GotifyError } from "../src/delivery.ts";
 import type { TrackingResult } from "../src/tracking/result.ts";
 import type { PageSnapshot } from "../src/browser/tools.ts";
 
@@ -39,7 +38,6 @@ const page: PageSnapshot = {
   url: "https://example.com/product",
   httpStatus: 200,
   fetchedAt: 1000,
-  hash: "hash",
   text: "正式发售，现可购买",
 };
 const waiting: TrackingResult = {
@@ -77,10 +75,7 @@ test("首次任务没有比较基线，不能跳过调查", (t) => {
   const run = storage.claimDue(1000)!;
   assert.throws(() => storage.skipRun(run.id, 1000), /已处理任务/);
   storage.completeRun(run.id, waiting, [page], 1000);
-  assert.equal(
-    storage.context(storage.getTask(memo.name)!).previousInput?.body,
-    memo.content,
-  );
+  assert.equal(storage.context(storage.getTask(memo.name)!).previousInput?.body, memo.content);
 });
 
 test("无关改动沿用原定时刻，不产生观察或新评论，已有交付不会丢失", (t) => {
@@ -110,11 +105,7 @@ test("无关改动沿用原定时刻，不产生观察或新评论，已有交�
     storage.dueDeliveries(2000).map((delivery) => delivery.id),
     pending.map((delivery) => delivery.id),
   );
-  assert.ok(
-    storage
-      .dueDeliveries(2000)
-      .every((delivery) => delivery.revision === task.revision),
-  );
+  assert.ok(storage.dueDeliveries(2000).every((delivery) => delivery.revision === task.revision));
   const comment = {
     ...memo,
     name: "memos/thanks",
@@ -125,10 +116,7 @@ test("无关改动沿用原定时刻，不产生观察或新评论，已有交�
   storage.skipRun(storage.claimDue(3000)!.id, 3000);
   task = storage.getTask(memo.name)!;
   assert.equal(task.nextCheckAt, original.nextCheckAt);
-  assert.equal(
-    storage.context(task).processedComments?.[comment.name],
-    task.revision,
-  );
+  assert.equal(storage.context(task).processedComments?.[comment.name], task.revision);
   assert.deepEqual(storage.context(task).previousInput?.authorComments, [
     {
       uid: comment.name,
@@ -140,22 +128,17 @@ test("无关改动沿用原定时刻，不产生观察或新评论，已有交�
   const changedComment = { ...comment, content: "辛苦了" };
   storage.recordComments(task, [changedComment], 4000);
   assert.equal(
-    storage.context(storage.getTask(memo.name)!).previousInput
-      ?.authorComments[0].content,
+    storage.context(storage.getTask(memo.name)!).previousInput?.authorComments[0].content,
     comment.content,
   );
   storage.skipRun(storage.claimDue(4000)!.id, 4000);
   storage.recordComments(storage.getTask(memo.name)!, [], 5000);
   assert.equal(
-    storage.context(storage.getTask(memo.name)!).previousInput
-      ?.authorComments[0].content,
+    storage.context(storage.getTask(memo.name)!).previousInput?.authorComments[0].content,
     changedComment.content,
   );
   storage.skipRun(storage.claimDue(5000)!.id, 5000);
-  assert.deepEqual(
-    storage.context(storage.getTask(memo.name)!).previousInput?.authorComments,
-    [],
-  );
+  assert.deepEqual(storage.context(storage.getTask(memo.name)!).previousInput?.authorComments, []);
   assert.equal(storage.claimDue(original.nextCheckAt! - 1), undefined);
   assert.ok(storage.claimDue(original.nextCheckAt!));
 });
@@ -274,18 +257,14 @@ test("有效观察、证据、完成和双路发送原子保存；无变化不�
     title: confirmed.notification!.title,
     body: `${confirmed.summary}\n\n${page.url}\n> 现可购买\nfetched: ${new Date(page.fetchedAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false })}`,
   });
-  assert.equal(
-    storage.context(storage.getTask(memo.name)!).previousGoal?.completed,
-    true,
-  );
+  assert.equal(storage.context(storage.getTask(memo.name)!).previousGoal?.completed, true);
 });
 
 test("完成后的措辞更新重评估但不重复事件；明确换目标可通知新事件", (t) => {
   const storage = database();
   t.after(() => storage.close());
   storage.completeRun(storage.claimDue(1000)!.id, confirmed, [page], 1000);
-  for (const delivery of storage.dueDeliveries(1000))
-    storage.finishDelivery(delivery.id, "remote");
+  for (const delivery of storage.dueDeliveries(1000)) storage.finishDelivery(delivery.id, "remote");
   storage.observe({ ...memo, content: `${memo.content} 谢谢` }, 2000);
   const revised = storage.claimDue(2000)!;
   assert.ok(revised);
@@ -312,9 +291,7 @@ test("完成后的措辞更新重评估但不重复事件；明确换目标可�
     3000,
   );
   assert.equal(
-    storage
-      .dueDeliveries(3000)
-      .filter((delivery) => delivery.channel === "gotify").length,
+    storage.dueDeliveries(3000).filter((delivery) => delivery.channel === "gotify").length,
     1,
   );
 });
@@ -324,10 +301,7 @@ test("正文修订撤销未发送交付与旧运行；可见性变化只同步�
   t.after(() => storage.close());
   storage.completeRun(storage.claimDue(1000)!.id, waiting, [page], 1000);
   const run = storage.claimDue(1000 + 2 * DAY_MS)!;
-  assert.throws(
-    () => storage.completeRun(run.id, waiting, [page], 2000),
-    /不能改变目标/,
-  );
+  assert.throws(() => storage.completeRun(run.id, waiting, [page], 2000), /不能改变目标/);
   // 仅可见性变化：修订不变，待发送评论保留。
   storage.observe({ ...memo, visibility: "PUBLIC" }, 3000);
   assert.equal(storage.getTask(memo.name)?.revision, run.revision);
@@ -337,13 +311,7 @@ test("正文修订撤销未发送交付与旧运行；可见性变化只同步�
   storage.observe({ ...memo, content: `${memo.content} 修订` }, 4000);
   assert.equal(storage.dueDeliveries(4000).length, 0);
   assert.throws(
-    () =>
-      storage.completeRun(
-        run.id,
-        { ...confirmed, goalChange: "same" },
-        [page],
-        4000,
-      ),
+    () => storage.completeRun(run.id, { ...confirmed, goalChange: "same" }, [page], 4000),
     /修订已失效/,
   );
 });
@@ -353,15 +321,11 @@ test("已完成任务仅可见性变化不丢失待发送 Gotify", (t) => {
   t.after(() => storage.close());
   storage.completeRun(storage.claimDue(1000)!.id, confirmed, [page], 1000);
   assert.equal(storage.getTask(memo.name)?.state, "completed");
-  const before = storage
-    .dueDeliveries(1000)
-    .filter((delivery) => delivery.channel === "gotify");
+  const before = storage.dueDeliveries(1000).filter((delivery) => delivery.channel === "gotify");
   assert.equal(before.length, 1);
   storage.observe({ ...memo, visibility: "PROTECTED" }, 2000);
   assert.equal(storage.getTask(memo.name)?.state, "completed");
-  const after = storage
-    .dueDeliveries(2000)
-    .filter((delivery) => delivery.channel === "gotify");
+  const after = storage.dueDeliveries(2000).filter((delivery) => delivery.channel === "gotify");
   assert.equal(after.length, 1);
   assert.equal(after[0].id, before[0].id);
 });
@@ -401,25 +365,14 @@ test("缺来源会被领取并进入待补充；作者留言按 UID、内容去�
     name: "memos/stranger",
     creator: "users/other",
   };
+  assert.equal(storage.recordComments(storage.getTask(memo.name)!, [bot, stranger], 2000), false);
   assert.equal(
-    storage.recordComments(storage.getTask(memo.name)!, [bot, stranger], 2000),
-    false,
-  );
-  assert.equal(
-    storage.recordComments(
-      storage.getTask(memo.name)!,
-      [user, bot, stranger],
-      2000,
-    ),
+    storage.recordComments(storage.getTask(memo.name)!, [user, bot, stranger], 2000),
     true,
   );
   const revision = storage.getTask(memo.name)!.revision;
   assert.equal(
-    storage.recordComments(
-      storage.getTask(memo.name)!,
-      [user, bot, stranger],
-      3000,
-    ),
+    storage.recordComments(storage.getTask(memo.name)!, [user, bot, stranger], 3000),
     false,
   );
   assert.equal(storage.getTask(memo.name)!.revision, revision);
@@ -460,12 +413,7 @@ test("作者评论可独立补充来源；重读保留授权，编辑和删除�
   assert.deepEqual(task.hostnames, ["replacement.example"]);
   assert.throws(() => storage.completeRun(oldRun.id, waiting, [page], 3000));
   storage.cancelRun(oldRun.id, 3000);
-  storage.completeRun(
-    storage.claimDue(3000)!.id,
-    { ...waiting, evidence: [] },
-    [],
-    3000,
-  );
+  storage.completeRun(storage.claimDue(3000)!.id, { ...waiting, evidence: [] }, [], 3000);
   assert.ok(storage.dueDeliveries(3000).length);
   storage.recordComments(storage.getTask(memo.name)!, [], 4000);
   task = storage.getTask(memo.name)!;
@@ -504,16 +452,10 @@ test("作者评论可为已完成任务更换目标，处理后保留新目标�
     completed: false,
   });
   assert.equal(storage.context(task).canChangeGoal, false);
-  assert.equal(
-    storage.context(task).processedComments?.[comment.name],
-    task.revision,
-  );
+  assert.equal(storage.context(task).processedComments?.[comment.name], task.revision);
   assert.equal(storage.recordComments(task, [comment], 3000), false);
   assert.equal(storage.observe(memo, 3000), false);
-  assert.deepEqual(storage.getTask(memo.name)!.hostnames, [
-    "example.com",
-    "second.example",
-  ]);
+  assert.deepEqual(storage.getTask(memo.name)!.hostnames, ["example.com", "second.example"]);
 });
 
 test("评论失败不阻塞 Gotify，重试不重新调查；标题来自模型，正文复用结论和证据", async (t) => {
@@ -559,9 +501,7 @@ test("撤销后重新验证的交付使用新评论 ID；新正文不继承旧�
   const storage = database();
   t.after(() => storage.close());
   storage.completeRun(storage.claimDue(1000)!.id, confirmed, [page], 1000);
-  const oldIds = new Set(
-    storage.dueDeliveries(1000).map((delivery) => delivery.id),
-  );
+  const oldIds = new Set(storage.dueDeliveries(1000).map((delivery) => delivery.id));
   storage.observe({ ...memo, content: `${memo.content} 谢谢` }, 2000);
   assert.equal(storage.dueDeliveries(2000).length, 0);
   storage.completeRun(
@@ -603,9 +543,7 @@ test("真实 HTTP 契约：评论指定 ID、409 核对、仅维护自有评论�
     const url = new URL(req.url!, "http://fixture.test");
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk);
-    const body = chunks.length
-      ? JSON.parse(Buffer.concat(chunks).toString())
-      : undefined;
+    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined;
     res.setHeader("Content-Type", "application/json");
     if (url.pathname === "/message") {
       assert.equal(req.headers["x-gotify-key"], "gotify-secret");
@@ -613,11 +551,7 @@ test("真实 HTTP 契约：评论指定 ID、409 核对、仅维护自有评论�
       gotifyBody = body;
       res.statusCode = gotifyStatus;
       res.end(
-        JSON.stringify(
-          gotifyStatus === 200
-            ? { id: 123 }
-            : { error: `gotify-secret ${base}` },
-        ),
+        JSON.stringify(gotifyStatus === 200 ? { id: 123 } : { error: `gotify-secret ${base}` }),
       );
     } else {
       assert.equal(req.headers.authorization, "Bearer memos-secret");
@@ -638,10 +572,7 @@ test("真实 HTTP 契约：评论指定 ID、409 核对、仅维护自有评论�
         comment = { ...comment, ...body };
         res.end(JSON.stringify(comment));
       } else if (url.pathname === "/api/memos") {
-        assert.equal(
-          url.searchParams.get("filter"),
-          'parent == "memos/product"',
-        );
+        assert.equal(url.searchParams.get("filter"), 'parent == "memos/product"');
         res.end(JSON.stringify({ memos: [comment] }));
       } else res.end(JSON.stringify(comment));
     }
@@ -655,25 +586,12 @@ test("真实 HTTP 契约：评论指定 ID、409 核对、仅维护自有评论�
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const memos = new MemosClient(base, "memos-secret");
   const gotify = new GotifyClient(base, "gotify-secret");
-  assert.equal(
-    (await memos.createComment(scope, memo, id, comment.content)).parent,
-    memo.name,
-  );
-  assert.equal(
-    (await memos.createComment(scope, memo, id, comment.content)).name,
-    comment.name,
-  );
+  assert.equal((await memos.createComment(scope, memo, id, comment.content)).parent, memo.name);
+  assert.equal((await memos.createComment(scope, memo, id, comment.content)).name, comment.name);
   assert.equal((await memos.listComments(scope, memo)).length, 1);
   for (const visibility of ["SPACE", "PROTECTED", "PUBLIC"]) {
     assert.equal(
-      (
-        await memos.setCommentPermissions(
-          scope,
-          comment,
-          scope.space,
-          visibility,
-        )
-      ).visibility,
+      (await memos.setCommentPermissions(scope, comment, scope.space, visibility)).visibility,
       visibility,
     );
   }
@@ -697,19 +615,13 @@ test("真实 HTTP 契约：评论指定 ID、409 核对、仅维护自有评论�
     priority: 5,
   });
   gotifyStatus = 403;
-  await assert.rejects(
-    gotify.send("模型标题", "模型正文"),
-    (error: unknown) => {
-      assert.ok(error instanceof GotifyError);
-      assert.equal(error.status, 403);
-      assert.ok(
-        !String(error).includes(base) &&
-          !String(error).includes("gotify-secret"),
-      );
-      assert.equal(error.cause, undefined);
-      return true;
-    },
-  );
+  await assert.rejects(gotify.send("模型标题", "模型正文"), (error: unknown) => {
+    assert.ok(error instanceof GotifyError);
+    assert.equal(error.status, 403);
+    assert.ok(!String(error).includes(base) && !String(error).includes("gotify-secret"));
+    assert.equal(error.cause, undefined);
+    return true;
+  });
 });
 
 test("启动失败记录阶段和原因，不记录配置值或上游响应正文", async (t) => {
@@ -778,15 +690,14 @@ test("启动失败记录阶段和原因，不记录配置值或上游响应正�
   for (const scenario of cases) {
     const directory = mkdtempSync(join(tmpdir(), "rml-startup-"));
     t.after(() => rmSync(directory, { recursive: true, force: true }));
-    if (scenario.stage === "storage")
-      writeFileSync(join(directory, "data"), "not a directory");
+    if (scenario.stage === "storage") writeFileSync(join(directory, "data"), "not a directory");
     status = scenario.status ?? 401;
     await assert.rejects(
-      promisify(execFile)(
-        process.execPath,
-        [new URL("../src/main.js", import.meta.url).pathname],
-        { cwd: directory, env: { ...env, ...scenario.env }, timeout: 10_000 },
-      ),
+      promisify(execFile)(process.execPath, [new URL("../src/main.js", import.meta.url).pathname], {
+        cwd: directory,
+        env: { ...env, ...scenario.env },
+        timeout: 10_000,
+      }),
       (error: unknown) => {
         const failure = error as Error & {
           code: number;
@@ -840,9 +751,7 @@ test(
     storage.applySnapshot(tasks, 1000);
     for (const task of tasks) {
       storage.completeRun(storage.claimDue(1000)!.id, waiting, [page], 1000);
-      for (const comment of comments.filter(
-        (item) => item.parent === task.name,
-      ))
+      for (const comment of comments.filter((item) => item.parent === task.name))
         storage.rememberOwnComment(task.name, comment);
     }
     for (const delivery of storage.dueDeliveries(1000))
@@ -895,8 +804,7 @@ test(
           res.statusCode = commentsStatus;
           body = {
             memos: comments.filter(
-              (item) =>
-                item.parent === parent && !missingComments.has(item.name),
+              (item) => item.parent === parent && !missingComments.has(item.name),
             ),
           };
         } else {
@@ -911,11 +819,7 @@ test(
         body = tasks.find((item) => `/api/${item.name}` === path);
       }
       res.end(
-        JSON.stringify(
-          res.statusCode === 200
-            ? body
-            : { error: "memos-secret upstream-secret" },
-        ),
+        JSON.stringify(res.statusCode === 200 ? body : { error: "memos-secret upstream-secret" }),
       );
     });
     server.listen(0, "127.0.0.1");
@@ -933,11 +837,7 @@ process.on('message', (milliseconds) => {
     );
     const child = spawn(
       process.execPath,
-      [
-        "--import",
-        preload,
-        new URL("../src/main.js", import.meta.url).pathname,
-      ],
+      ["--import", preload, new URL("../src/main.js", import.meta.url).pathname],
       {
         cwd: directory,
         env: {
@@ -1016,9 +916,7 @@ process.on('message', (milliseconds) => {
     await advance(3_600_000);
     await logLine("synced");
     assert.deepEqual(patchNames, [comments[5].name]);
-    assert.ok(
-      comments.every((comment) => comment.visibility === memo.visibility),
-    );
+    assert.ok(comments.every((comment) => comment.visibility === memo.visibility));
     await advance(3_600_000);
     await logLine("synced");
     assert.equal(patches, 1, "没有权限差异时不发送 PATCH");
@@ -1062,20 +960,13 @@ process.on('message', (milliseconds) => {
     tasks[2].visibility = "PROTECTED";
     patchStatus = 503;
     await advance(3_600_000);
-    assert.match(
-      await logLine("sync_retry"),
-      /failures=1 retryInMs=60000 httpStatus=503/,
-    );
+    assert.match(await logLine("sync_retry"), /failures=1 retryInMs=60000 httpStatus=503/);
     assert.equal(patches, 2);
     patchStatus = 200;
     await advance(60_000);
     await logLine("synced");
-    assert.ok(
-      comments.slice(2, 4).every((comment) => comment.visibility === "PUBLIC"),
-    );
-    assert.ok(
-      comments.slice(4).every((comment) => comment.visibility === "PROTECTED"),
-    );
+    assert.ok(comments.slice(2, 4).every((comment) => comment.visibility === "PUBLIC"));
+    assert.ok(comments.slice(4).every((comment) => comment.visibility === "PROTECTED"));
     const aligned = patches;
     await advance(3_600_000);
     await logLine("synced");
@@ -1086,10 +977,7 @@ process.on('message', (milliseconds) => {
     tasks[1].visibility = "PROTECTED";
     await advance(3_600_000);
     await logLine("synced");
-    assert.deepEqual(patchNames.slice(aligned), [
-      comments[2].name,
-      comments[3].name,
-    ]);
+    assert.deepEqual(patchNames.slice(aligned), [comments[2].name, comments[3].name]);
     assert.equal(comments[3].visibility, "PROTECTED");
     const afterDeletion = patches;
     await advance(3_600_000);
@@ -1105,9 +993,7 @@ process.on('message', (milliseconds) => {
     patchStatus = 200;
     await advance(60_000);
     await logLine("synced");
-    assert.ok(
-      comments.slice(4).every((comment) => comment.visibility === "SPACE"),
-    );
+    assert.ok(comments.slice(4).every((comment) => comment.visibility === "SPACE"));
     // 正文仍可读而评论接口返回 404 时，同步和调查日志均保留实际失败请求。
     deletedTasks.delete(tasks[0].name);
     tasks[1].content += " 补充说明";
@@ -1122,16 +1008,8 @@ process.on('message', (milliseconds) => {
     assert.match(cancellation, /request="GET api\/memos"/);
     assert.match(cancellation, /error="Memos 请求失败（HTTP 404）"/);
 
-    const logs = [first, commentFailure, cancellation, ...output, stderr].join(
-      "\n",
-    );
-    for (const secret of [
-      base,
-      "memos-secret",
-      "upstream-secret",
-      "model-secret",
-      "gotify-secret",
-    ])
+    const logs = [first, commentFailure, cancellation, ...output, stderr].join("\n");
+    for (const secret of [base, "memos-secret", "upstream-secret", "model-secret", "gotify-secret"])
       assert.ok(!logs.includes(secret), `日志泄露 ${secret}`);
   },
 );
@@ -1148,11 +1026,9 @@ test("测试开关仅放宽来源，不改变默认间隔；手动设置的短�
     assert.ok(assertAllowedUrl(sources.urls[0],new Set(sources.hostnames)));
     assert.throws(()=>assertAllowedUrl('http://127.0.0.2:9876/test',new Set(sources.hostnames)));
     assert.equal(extractSources('http://user:secret@127.0.0.1/test').urls.length,0);`;
-  await promisify(execFile)(
-    process.execPath,
-    ["--input-type=module", "-e", script],
-    { env: { PATH: process.env.PATH } },
-  );
+  await promisify(execFile)(process.execPath, ["--input-type=module", "-e", script], {
+    env: { PATH: process.env.PATH },
+  });
   const directory = mkdtempSync(join(tmpdir(), "rml-test-mode-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const path = join(directory, "tracker.sqlite");
