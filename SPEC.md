@@ -1,4 +1,4 @@
-# Remind Me Later — 首版规格
+# Watchbot — 首版规格
 
 状态：产品方向已确定，正在实现；文中明确列出的浏览器能力需要先做技术验证。
 
@@ -322,7 +322,7 @@ SQLite 保存于 `data/tracker.sqlite`，正文快照可保存在 `data/snapshot
 ## 9. 项目结构
 
 ```text
-remind-me-later/
+watchbot/
 ├── SPEC.md
 ├── src/
 │   ├── main.ts

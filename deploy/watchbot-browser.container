@@ -1,7 +1,7 @@
 [Container]
 Image=docker.io/lightpanda/browser:latest
 AutoUpdate=registry
-Pod=remind-me-later.pod
+Pod=watchbot.pod
 Exec=/bin/lightpanda mcp --host 127.0.0.1 --port 8000 --block-private-networks --log-level info --log-format pretty
 
 [Service]

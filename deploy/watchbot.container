@@ -1,0 +1,9 @@
+[Unit]
+Wants=watchbot-browser.service
+After=watchbot-browser.service
+
+[Container]
+Image=localhost/watchbot:latest
+Pod=watchbot.pod
+EnvironmentFile=%h/%N/.env
+Volume=%h/%N/data:/app/data:Z,U

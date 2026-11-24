@@ -39,7 +39,7 @@ test(
     const signal = AbortSignal.timeout(40000);
     const scope = await client.discoverScope(signal);
     const testScope = { ...scope, author: scope.robot };
-    const marker = `[Remind Me Later API 契约测试 ${randomUUID()}]`;
+    const marker = `[Watchbot API 契约测试 ${randomUUID()}]`;
     const names: string[] = [];
 
     // 写入能力仅存在于集成测试中，不向业务或 Agent 提供任意笔记 CRUD。

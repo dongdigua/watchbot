@@ -1,4 +1,4 @@
-# Remind Me Later
+# Watchbot
 
 按照 [SPEC.md](SPEC.md) 开发的长期事件追踪服务：读取 Memos 中 Track Space 的笔记，由模型通过 Lightpanda 调查，按每条任务自己的计划复查，在目标有证据确认后发送 Memos 评论和 Gotify。
 

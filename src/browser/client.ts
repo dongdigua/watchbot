@@ -24,7 +24,7 @@ export async function openBrowser(
   assertCurrent();
   signal?.throwIfAborted();
   const allowed = new Set(hostnames);
-  const client = new Client({ name: "remind-me-later", version: "0.1.0" });
+  const client = new Client({ name: "watchbot", version: "0.1.0" });
   const transport = new StreamableHTTPClientTransport(endpoint, {
     fetch: async (input, init) => {
       const response = await fetch(input, {
