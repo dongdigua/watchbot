@@ -8,7 +8,7 @@
 
 ## 开发与运行
 
-需要 Node.js 24、pnpm 12.21.0，以及支持 `parent` 筛选和创建评论的 Memos API（已验证 26.11.2，26.11.0 不兼容）。统一使用 `tsc` 编译后执行 JavaScript。
+需要 Node.js 24、pnpm 12.21.0，以及支持 `parent` 筛选和创建评论的 Memos API（已验证 26.11.2，26.11.0 不兼容）。本地用 `tsc` 编译后执行 JavaScript；镜像内由 Node 直接剥离类型运行 `src/main.ts`（官方镜像自带 Amaro，本地发行版 node 没有）。
 本地 Memos 和浏览器开发环境保留在 [dev/docker-compose.yml](dev/docker-compose.yml)；正式部署使用 Containerfile 和 Quadlet。
 
 ```sh
