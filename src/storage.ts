@@ -1,6 +1,11 @@
 import { validateResult, type TrackingResult } from "./tracking/result.ts";
 import type { PageSnapshot } from "./browser/tools.ts";
-import { taskInput, type InvestigationContext, type TaskInput } from "./tracking/prompts.ts";
+import {
+  taskInput,
+  type HistoryEntry,
+  type InvestigationContext,
+  type TaskInput,
+} from "./tracking/prompts.ts";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
@@ -26,6 +31,7 @@ export interface Task {
   memo: Memo;
   bodyHash: string;
   revision: number;
+  cycle: number;
   state: TaskState;
   verified: boolean;
   needsAnalysis: boolean;
@@ -53,6 +59,7 @@ type TaskRow = {
   memo: string;
   body_hash: string;
   revision: number;
+  cycle: number;
   state: TaskState;
   verified: number;
   needs_analysis: number;
@@ -67,6 +74,7 @@ const readTask = (row: TaskRow): Task => ({
   memo: JSON.parse(row.memo) as Memo,
   bodyHash: row.body_hash,
   revision: row.revision,
+  cycle: row.cycle,
   state: row.state,
   verified: Boolean(row.verified),
   needsAnalysis: Boolean(row.needs_analysis),
@@ -75,6 +83,53 @@ const readTask = (row: TaskRow): Task => ({
   nextCheckAt: row.next_check_at,
   scheduleReason: row.schedule_reason,
 });
+
+const shortLocalTime = new Intl.DateTimeFormat("zh-CN", {
+  timeZone: "Asia/Shanghai",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+});
+
+function formatEvidence(evidence: TrackingResult["evidence"], snapshots: PageSnapshot[]): string {
+  const byUrl = new Map<string, string[]>();
+  for (const item of evidence) {
+    const page = snapshots.find((snapshot) => snapshot.id === item.snapshotId)!;
+    const quote = item.quote.replace(/\\([\\`*_{}[\]()#+\-.!>~|])/g, "$1");
+    const list = byUrl.get(page.url);
+    if (list) {
+      if (!list.includes(quote)) list.push(quote);
+    } else {
+      byUrl.set(page.url, [quote]);
+    }
+  }
+  return Array.from(byUrl.entries())
+    .map(
+      ([url, quotes]) =>
+        `${url}\n${quotes
+          .map((quote) =>
+            quote
+              .split("\n")
+              .map((line) => `> ${line}`)
+              .join("\n"),
+          )
+          .join("\n>\n")}`,
+    )
+    .join("\n\n");
+}
+
+function historyEntry(row: { result: string; started_at: number }): HistoryEntry {
+  const parsed = JSON.parse(row.result) as Partial<TrackingResult>;
+  // 旧版本 observations 无 notes 字段，回退读取旧 summary 以兼容升级。
+  const notes = parsed.notes?.trim() || parsed.summary?.trim() || "";
+  return {
+    checkedAt: new Date(row.started_at).toISOString(),
+    observation: parsed.observation ?? "uncertain",
+    notes,
+  };
+}
 
 export function retryDelay(failures: number): number {
   return Math.min(60 * 60_000, 60_000 * 2 ** Math.min(failures, 6));
@@ -102,6 +157,7 @@ export class Storage {
         memo TEXT NOT NULL,
         body_hash TEXT NOT NULL,
         revision INTEGER NOT NULL CHECK (revision > 0),
+        cycle INTEGER NOT NULL DEFAULT 1 CHECK (cycle > 0),
         state TEXT NOT NULL CHECK (state IN ('tracking', 'awaiting', 'completed', 'inactive')),
         verified INTEGER NOT NULL CHECK (verified IN (0, 1)),
         needs_analysis INTEGER NOT NULL CHECK (needs_analysis IN (0, 1)),
@@ -119,10 +175,6 @@ export class Storage {
         finished_at INTEGER,
         retry_at INTEGER,
         error_code TEXT CHECK (error_code IN ('network', 'rate_limit', 'model'))
-      );
-      CREATE TABLE IF NOT EXISTS goals (
-        task TEXT PRIMARY KEY REFERENCES tasks(name), id TEXT NOT NULL UNIQUE,
-        description TEXT NOT NULL, completed INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS observations (
         run TEXT PRIMARY KEY REFERENCES runs(id), result TEXT NOT NULL
@@ -262,8 +314,8 @@ export class Storage {
           ? current.state
           : "tracking";
     this.#run(
-      `INSERT INTO tasks (name, memo, body_hash, revision, state, verified, needs_analysis, urls, hostnames, next_check_at, schedule_reason)
-      VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
+      `INSERT INTO tasks (name, memo, body_hash, revision, cycle, state, verified, needs_analysis, urls, hostnames, next_check_at, schedule_reason)
+      VALUES (?, ?, ?, ?, 1, ?, 1, ?, ?, ?, ?, ?)
       ON CONFLICT(name) DO UPDATE SET
         memo = excluded.memo, body_hash = excluded.body_hash, revision = excluded.revision,
         state = excluded.state, verified = 1, needs_analysis = excluded.needs_analysis,
@@ -516,10 +568,6 @@ export class Storage {
   }
 
   context(task: Task): InvestigationContext {
-    const goal = this.#get<{ description: string; completed: number }>(
-      "SELECT description, completed FROM goals WHERE task = ?",
-      task.name,
-    );
     const previousInput = this.#get<{ input: string }>(
       "SELECT input FROM task_inputs WHERE task = ?",
       task.name,
@@ -539,23 +587,20 @@ export class Storage {
     return {
       memo: task.memo,
       revision: task.revision,
+      taskState: task.state,
       bodyHash: task.bodyHash,
-      canChangeGoal: task.needsAnalysis,
+      needsAnalysis: task.needsAnalysis,
       scheduledAt: task.nextCheckAt,
       ...(previousInput && {
         previousInput: JSON.parse(previousInput.input) as TaskInput,
       }),
-      ...(goal && {
-        previousGoal: {
-          description: goal.description,
-          completed: !!goal.completed,
-        },
-      }),
-      history: this.#all<{ result: string }>(
-        `SELECT observations.result FROM observations JOIN runs ON runs.id = observations.run
-        WHERE runs.task = ? ORDER BY runs.started_at, runs.id`,
+      history: this.#all<{ result: string; started_at: number }>(
+        `SELECT observations.result, runs.started_at FROM observations JOIN runs ON runs.id = observations.run
+        WHERE runs.task = ? ORDER BY runs.started_at DESC, runs.id DESC LIMIT 5`,
         task.name,
-      ).map((row) => row.result),
+      )
+        .reverse()
+        .map(historyEntry),
       knownSources: [
         ...new Set(
           this.#all<{ data: string }>(
@@ -584,22 +629,18 @@ export class Storage {
     );
   }
 
-  skipRun(id: string, now: number): void {
+  skipRun(id: string, now: number, reply?: string): void {
     const { task } = this.#currentRun(id);
     const previous = this.#get<{ revision: number; state: TaskState }>(
       "SELECT revision, state FROM task_inputs WHERE task = ?",
       task.name,
     );
     if (!task.needsAnalysis || !previous) throw new Error("只有已处理任务的用户修订可以跳过抓取");
+    if (reply !== undefined && !reply.trim()) throw new Error("回复内容不能为空");
     this.#tx(() => {
       this.#run(
         "UPDATE tasks SET needs_analysis = 0, state = ? WHERE name = ?",
         previous.state,
-        task.name,
-      );
-      this.#run(
-        "UPDATE comments SET processed_revision = ? WHERE task = ?",
-        task.revision,
         task.name,
       );
       this.#run(
@@ -608,6 +649,14 @@ export class Storage {
         task.revision,
         task.name,
         previous.revision,
+      );
+      if (reply !== undefined) {
+        this.#enqueue(task, "comment", `${task.name}:reply:${task.revision}`, reply.trim(), now);
+      }
+      this.#run(
+        "UPDATE comments SET processed_revision = ? WHERE task = ?",
+        task.revision,
+        task.name,
       );
       this.#saveInput(this.getTask(task.name)!);
       this.#finish(id, "finished", now);
@@ -642,70 +691,53 @@ export class Storage {
     for (const snapshot of snapshots) insert.run(snapshot.id, id, JSON.stringify(snapshot));
   }
 
-  completeRun(id: string, result: TrackingResult, snapshots: PageSnapshot[], now: number): void {
+  completeRun(
+    id: string,
+    result: TrackingResult,
+    snapshots: PageSnapshot[],
+    now: number,
+    options: { reviewed?: boolean; reopened?: boolean } = {},
+  ): void {
     const { task } = this.#currentRun(id);
     const context = this.context(task);
-    validateResult(result, snapshots, context.previousGoal, task.needsAnalysis);
+    validateResult(result, snapshots);
     const due = result.nextCheck
       ? nextCheckAt(result.nextCheck, now, minimumInterval(task.memo, context.comments))
       : null;
+    const isInitial = !context.previousInput;
+    const cycle = task.state === "completed" && options.reopened ? task.cycle + 1 : task.cycle;
     this.#tx(() => {
       this.saveSnapshots(id, snapshots);
       this.#run("INSERT INTO observations VALUES (?, ?)", id, JSON.stringify(result));
-      let goal = this.#get<{ id: string; completed: number }>(
-        "SELECT id, completed FROM goals WHERE task = ?",
-        task.name,
-      );
-      const newGoal = result.goalChange === "new" || !goal;
-      if (result.goalChange !== "unclear") {
-        if (newGoal) goal = { id: randomUUID(), completed: 0 };
-        this.#run(
-          `INSERT INTO goals VALUES (?, ?, ?, ?)
-          ON CONFLICT(task) DO UPDATE SET id = excluded.id, description = excluded.description, completed = excluded.completed`,
-          task.name,
-          goal!.id,
-          result.goal,
-          goal!.completed || Number(result.observation === "satisfied"),
-        );
-      }
       const state: TaskState =
         result.observation === "needs_input"
           ? "awaiting"
-          : goal?.completed || result.observation === "satisfied"
+          : result.observation === "satisfied"
             ? "completed"
             : "tracking";
       this.#run(
-        "UPDATE tasks SET state = ?, needs_analysis = 0, next_check_at = ?, schedule_reason = ? WHERE name = ?",
+        "UPDATE tasks SET state = ?, cycle = ?, needs_analysis = 0, next_check_at = ?, schedule_reason = ? WHERE name = ?",
         state,
+        cycle,
         state === "tracking" ? due : null,
         result.nextCheck?.reason ?? result.question ?? "目标已完成",
         task.name,
       );
       this.#saveInput(this.getTask(task.name)!);
-      const local = (at: number) =>
-        new Date(at).toLocaleString("zh-CN", {
-          timeZone: "Asia/Shanghai",
-          hour12: false,
-        });
-      const references = result.evidence
-        .map((evidence) => {
-          const page = snapshots.find((snapshot) => snapshot.id === evidence.snapshotId)!;
-          return `${page.url}\n> ${evidence.quote}\nfetched: ${local(page.fetchedAt)}`;
-        })
-        .join("\n\n");
+      const references = formatEvidence(result.evidence, snapshots);
       const description = `${result.summary}${references ? `\n\n${references}` : ""}`;
       const ownNames = new Set(this.ownComments(task.name).map((memo) => memo.name));
       const userComments = this.#all<{ name: string; hash: string }>(
         "SELECT name, hash FROM comments WHERE task = ? AND processed_revision IS NULL ORDER BY name",
         task.name,
       ).filter((row) => !ownNames.has(row.name));
-      if (result.observation === "satisfied" && goal) {
-        const eventId = `${task.name}:${goal.id}:satisfied`;
+      if (result.observation === "satisfied") {
+        const eventId = `${task.name}:${cycle}:satisfied`;
         this.#enqueue(
           task,
           "comment",
           `${eventId}:comment`,
-          `目标达成：${result.goal}\n\n${description}`,
+          `${result.notification!.title}\n\n${description}`,
           now,
         );
         this.#enqueue(
@@ -726,28 +758,22 @@ export class Storage {
           `需要补充：${result.question}`,
           now,
         );
-      } else if (state !== "completed") {
-        const previous = context.history?.at(-1);
-        const lastSummary = previous ? (JSON.parse(previous) as TrackingResult).summary : undefined;
-        if (newGoal || result.summary !== lastSummary || userComments.length) {
-          const plan = due ? `\n\n下次一定：${local(due)}。${result.nextCheck!.reason}` : "";
-          this.#enqueue(
-            task,
-            "comment",
-            `${task.name}:progress:${userComments.length ? JSON.stringify(userComments) : `${goal!.id}:${result.summary}`}`,
-            `${newGoal ? `收到！${result.goal}\n\n` : ""}${description}${plan}`,
-            now,
-          );
-        }
-      }
-      if (state === "completed" && context.previousGoal?.completed && userComments.length)
+      } else if (
+        isInitial ||
+        options.reviewed ||
+        options.reopened ||
+        result.changed ||
+        userComments.length
+      ) {
+        const plan = due ? `\n\n下次检查：${shortLocalTime.format(due)}` : "";
         this.#enqueue(
           task,
           "comment",
-          `${task.name}:reply:${JSON.stringify(userComments)}`,
-          description,
+          `${task.name}:progress:${userComments.length ? JSON.stringify(userComments) : `${cycle}:${id}`}`,
+          `${result.summary}${plan}`,
           now,
         );
+      }
       const failed = this.#get<{ state: string }>(
         `SELECT state FROM runs WHERE task = ? AND id != ? ORDER BY started_at DESC, rowid DESC LIMIT 1`,
         task.name,

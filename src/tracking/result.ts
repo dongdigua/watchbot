@@ -1,24 +1,25 @@
-import { arr, nullable, obj, oneOf, str, type Static } from "@earendil-works/pi-schema";
+import { arr, bool, nullable, obj, oneOf, str, type Static } from "@earendil-works/pi-schema";
 import { normalizeCheckPlan } from "../scheduler.ts";
 import type { PageSnapshot } from "../browser/tools.ts";
 
 export const resultSchema = obj({
-  goal: str({
-    minLength: 1,
-    description: "一句话写明用户等待的目标与完成条件，不重复来源 URL",
-  }),
-  goalChange: oneOf(["new", "same", "unclear"], {
-    description: "是否明确更换历史目标；仅改措辞应为 same",
-  }),
   observation: oneOf(["satisfied", "uncertain", "needs_input"]),
+  changed: bool({
+    description:
+      "相对 history 最近一次记录，网页事实是否有值得告诉用户的新变化；常规复查无实质变化为 false，首次检查、已达成或待补充时为 true",
+  }),
   summary: str({
     minLength: 1,
     description:
-      "一两句话给出本轮结论与关键变化；不复述用户条件、不描述抓取过程（程序会自动附证据）",
+      "直接给用户看的 1-2 句平实结论（尽量 80 字以内）：先说结果和关键新变化；不寒暄玩梗、不复述排查过程、不写未变化页面/404/无关项目/内部状态；首次任务可顺带确认正在盯什么",
+  }),
+  notes: str({
+    description:
+      "仅存本地供下轮模型核对的简短事实备忘（不发给用户），记录关键版本号、日期、已核查页面等基线；无则空字符串",
   }),
   notification: nullable(
     obj({
-      title: str({ minLength: 1, description: "Gotify 通知标题" }),
+      title: str({ minLength: 1, description: "简短直接的事件标题（同时用于 Gotify 与评论首行）" }),
     }),
   ),
   question: nullable(str({ minLength: 1 })),
@@ -32,7 +33,7 @@ export const resultSchema = obj({
       }),
       reason: str({
         minLength: 1,
-        description: "一句话说明下次检查的安排依据",
+        description: "一句话说明下次检查的安排依据（仅存日志，不展示给用户）",
       }),
     }),
   ),
@@ -44,26 +45,20 @@ export const resultSchema = obj({
       }),
       quote: str({
         minLength: 1,
-        description: "逐字复制该快照 markdown 输出中的连续原文",
+        description: "逐字复制该快照 markdown 输出中的连续原文，只挑最直接支撑结论的 1-2 句",
       }),
     }),
+    {
+      description:
+        "用于程序核验的本轮快照原文；satisfied 必须提供 1-2 条最直接证据，uncertain 通常留空或仅在出现实质新进展时保留关键摘录",
+    },
   ),
 });
 export type TrackingResult = Static<typeof resultSchema>;
 
 // 结果契约的唯一校验：提交工具（让模型当轮修正）与持久化（信任边界）共用。
-export function validateResult(
-  result: TrackingResult,
-  snapshots: PageSnapshot[],
-  previousGoal: { description: string; completed: boolean } | undefined,
-  canChangeGoal: boolean,
-): void {
-  if (!result.goal.trim() || !result.summary.trim()) throw new Error("目标与结论不能为空");
-  if (previousGoal && !canChangeGoal && result.goalChange !== "same")
-    throw new Error("没有用户修订不能改变目标");
-  if (result.goalChange === "same" && !previousGoal) throw new Error("首次目标不能为 same");
-  if (result.goalChange === "unclear" && result.observation !== "needs_input")
-    throw new Error("目标不明必须待补充");
+export function validateResult(result: TrackingResult, snapshots: PageSnapshot[]): void {
+  if (!result.summary.trim()) throw new Error("结论不能为空");
   if (result.observation === "needs_input") {
     if (!result.question?.trim() || result.nextCheck !== null)
       throw new Error("待补充必须有问题且无计划");

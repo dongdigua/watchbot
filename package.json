@@ -15,6 +15,7 @@
     "model:check": "pnpm build && node --env-file-if-exists=.env dist/model-check.js",
     "lint": "eslint src test eslint.config.js && prettier --check src test docs package.json tsconfig*.json eslint.config.js README.md",
     "lint:fix": "eslint src test eslint.config.js --fix && prettier --write src test docs package.json tsconfig*.json eslint.config.js README.md",
+    "migrate": "pnpm build && node dist/migrate.js",
     "build": "tsc -p tsconfig.build.json",
     "start": "node --env-file-if-exists=.env dist/main.js"
   },

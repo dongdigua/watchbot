@@ -43,10 +43,10 @@ const context: InvestigationContext = {
   },
 };
 const uncertain: TrackingResult = {
-  goal: "正式开放购买",
-  goalChange: "new",
   observation: "uncertain",
-  summary: "本轮资料不足",
+  changed: true,
+  summary: "资料不足",
+  notes: "页面暂未说明发售时间",
   notification: null,
   question: null,
   nextCheck: { interval: "9d", reason: "等候官方说明" },
@@ -331,7 +331,7 @@ test("无关改动只判断一次，不连接浏览器，也不接受同批抓�
     calls: [
       {
         name: "review_change",
-        args: { investigate: false, reason: "只是道谢" },
+        args: { action: "ignore", reason: "只是道谢" },
       },
       ...readCalls,
       { name: "submit_result", args: uncertain },
@@ -341,8 +341,8 @@ test("无关改动只判断一次，不连接浏览器，也不接受同批抓�
     f.config,
     {
       ...context,
-      previousGoal: { description: uncertain.goal, completed: false },
-      canChangeGoal: true,
+      taskState: "tracking",
+      needsAnalysis: true,
       scheduledAt: Date.now() + 86400000,
       previousInput: { body: context.memo.content, authorComments: [] },
       comments: [
@@ -385,7 +385,7 @@ test("相关改动先判断，再开放浏览工具沿用同一 agent 调查", a
           calls: [
             {
               name: "review_change",
-              args: { investigate: true, reason: "用户要求立即复查" },
+              args: { action: "investigate", reason: "用户要求立即复查" },
             },
           ],
         };
@@ -396,7 +396,6 @@ test("相关改动先判断，再开放浏览工具沿用同一 agent 调查", a
       }
       return submit({
         ...uncertain,
-        goalChange: "same",
         evidence: [{ snapshotId: snapshotId(payload), quote: "Available to buy now." }],
       });
     },
@@ -406,8 +405,8 @@ test("相关改动先判断，再开放浏览工具沿用同一 agent 调查", a
     f.config,
     {
       ...context,
-      previousGoal: { description: uncertain.goal, completed: false },
-      canChangeGoal: true,
+      taskState: "tracking",
+      needsAnalysis: true,
       previousInput: { body: context.memo.content, authorComments: [] },
       scheduledAt: Date.now() + 86400000,
     },
@@ -415,21 +414,85 @@ test("相关改动先判断，再开放浏览工具沿用同一 agent 调查", a
     () => {},
   );
   assert.equal(outcome.status, "submitted");
+  if (outcome.status === "submitted") {
+    assert.equal(outcome.reviewed, true);
+    assert.equal(outcome.reopened, false);
+  }
   assert.equal(f.requests.length, 3);
   assert.equal(f.deleted.length, 1);
+});
+
+test("已完成任务的 review_change 支持 reply 直接回复与 reopen 重新开启追踪", async (t) => {
+  const repliedFixture = await fixture(t, () => ({
+    calls: [
+      {
+        name: "review_change",
+        args: { action: "reply", reason: "追问来源", reply: "在官网商店页确认的。" },
+      },
+    ],
+  }));
+  const repliedOutcome = await investigate(
+    repliedFixture.config,
+    {
+      ...context,
+      taskState: "completed",
+      needsAnalysis: true,
+      previousInput: { body: context.memo.content, authorComments: [] },
+      scheduledAt: null,
+    },
+    new URL("http://127.0.0.1:1/mcp"),
+    () => {},
+  );
+  assert.deepEqual(repliedOutcome, {
+    status: "replied",
+    reply: "在官网商店页确认的。",
+    reason: "追问来源",
+    snapshots: [],
+  });
+  assert.equal(repliedFixture.calls.length, 0);
+
+  const reopenedFixture = await fixture(t, (_payload, index) => {
+    if (index === 0)
+      return {
+        calls: [
+          {
+            name: "review_change",
+            args: { action: "reopen", reason: "改为等二代", reply: null },
+          },
+        ],
+      };
+    return submit(uncertain);
+  });
+  const reopenedOutcome = await investigate(
+    reopenedFixture.config,
+    {
+      ...context,
+      taskState: "completed",
+      needsAnalysis: true,
+      previousInput: { body: context.memo.content, authorComments: [] },
+      scheduledAt: null,
+    },
+    reopenedFixture.endpoint,
+    () => {},
+  );
+  assert.equal(reopenedOutcome.status, "submitted");
+  if (reopenedOutcome.status === "submitted") {
+    assert.equal(reopenedOutcome.reviewed, true);
+    assert.equal(reopenedOutcome.reopened, true);
+  }
 });
 
 test("原检查时间已到时直接执行计划内调查；判断失败不开放浏览器", async (t) => {
   const changed: InvestigationContext = {
     ...context,
-    previousGoal: { description: uncertain.goal, completed: false },
-    canChangeGoal: true,
+    taskState: "tracking",
+    needsAnalysis: true,
     previousInput: { body: context.memo.content, authorComments: [] },
     scheduledAt: Date.now() - 1000,
   };
   const due = await fixture(t, (payload) => {
     assert.ok(!(payload.tools as { name: string }[]).some((tool) => tool.name === "review_change"));
-    return submit({ ...uncertain, goalChange: "same" });
+    return submit(uncertain);
   });
   assert.equal(
     (await investigate(due.config, changed, due.endpoint, () => {})).status,
@@ -630,7 +693,7 @@ test("工具参数走框架原生 Schema；无效参数和越权导航不发给�
   assert.equal(f.deleted.length, 1);
 });
 
-test("作者评论可独立授权浏览并提交新目标，其他评论 URL 仍被拦截", async (t) => {
+test("作者评论可独立授权浏览并提交结果，其他评论 URL 仍被拦截", async (t) => {
   const url = "https://comment.example/product";
   const comment = {
     ...context.memo,
@@ -647,15 +710,15 @@ test("作者评论可独立授权浏览并提交新目标，其他评论 URL 仍
             { name: "goto", args: { url: "https://other.example/" } },
           ],
         }
-      : submit({ ...uncertain, goal: "二代正式发售" }),
+      : submit(uncertain),
   );
   const outcome = await investigate(
     f.config,
     {
       ...context,
       memo: { ...context.memo, content: "等正式开放购买时提醒我" },
-      previousGoal: { description: uncertain.goal, completed: true },
-      canChangeGoal: true,
+      taskState: "tracking",
+      needsAnalysis: true,
       comments: [
         comment,
         { ...comment, creator: "users/bot", content: "https://bot.example/" },
@@ -670,10 +733,6 @@ test("作者评论可独立授权浏览并提交新目标，其他评论 URL 仍
     () => {},
   );
   assert.equal(outcome.status, "submitted");
-  if (outcome.status === "submitted") {
-    assert.equal(outcome.result.goal, "二代正式发售");
-    assert.equal(outcome.result.goalChange, "new");
-  }
   assert.deepEqual(f.calls, [{ name: "goto", args: { url } }]);
 });
 
@@ -762,7 +821,16 @@ test("网关管理限额：不截断上下文或正文，不限制轮数、页�
   );
   const outcome = await investigate(
     f.config,
-    { ...context, history: ["y".repeat(32000)] },
+    {
+      ...context,
+      history: [
+        {
+          checkedAt: "2026-11-01T00:00:00.000Z",
+          observation: "uncertain",
+          notes: "y".repeat(32000),
+        },
+      ],
+    },
     f.endpoint,
     () => {},
   );
@@ -892,7 +960,7 @@ test("完整常驻入口：调查与交付可恢复；完成后无关评论只�
           calls: [
             {
               name: "review_change",
-              args: { investigate: false, reason: "只是道谢" },
+              args: { action: "ignore", reason: "只是道谢", reply: null },
             },
           ],
         };
@@ -1030,7 +1098,7 @@ test("完整常驻入口：调查与交付可恢复；完成后无关评论只�
     content: "谢谢",
   });
   const skipped = await runUntil("investigation_skipped");
-  assert.match(skipped, /change_review .*investigate=false/);
+  assert.match(skipped, /change_review .*action="ignore"/);
   assert.match(skipped, /investigation_skipped .*nextCheckAt=null/);
   assert.equal(f.requests.length, 3);
   assert.equal(f.deleted.length, 1);
@@ -1048,12 +1116,19 @@ test("提示词仅接收任务数据，过滤其他作者和机器人评论、�
     content: "请检查一下 https://comment.example/product",
     updateTime: "2026-11-17T08:00:00Z",
   };
+  const processed = {
+    ...comment,
+    name: "memos/old-comment",
+    content: "之前已处理的说明",
+    updateTime: "2026-11-16T08:00:00Z",
+  };
   const input = JSON.parse(
     investigationInput(
       {
         ...context,
         comments: [
           comment,
+          processed,
           {
             ...comment,
             creator: "users/bot",
@@ -1070,6 +1145,7 @@ test("提示词仅接收任务数据，过滤其他作者和机器人评论、�
             content: "unrelated-secret-text https://unrelated.example/",
           },
         ],
+        processedComments: { [processed.name]: 1 },
         knownSources: [
           "https://example.com/known",
           "https://comment.example/known",
@@ -1079,8 +1155,10 @@ test("提示词仅接收任务数据，过滤其他作者和机器人评论、�
       0,
     ),
   );
-  assert.equal(input.authorComments.length, 1);
-  assert.equal(input.authorComments[0].updateTime, comment.updateTime);
+  assert.equal(input.newComments.length, 1);
+  assert.equal(input.newComments[0].updateTime, comment.updateTime);
+  assert.equal(input.previousComments.length, 1);
+  assert.equal(input.previousComments[0].uid, processed.name);
   assert.deepEqual(input.sources, [
     "https://example.com/product",
     "https://comment.example/product",

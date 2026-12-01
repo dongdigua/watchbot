@@ -1,4 +1,4 @@
-import { bool, obj, str } from "@earendil-works/pi-schema";
+import { nullable, obj, oneOf, str } from "@earendil-works/pi-schema";
 import { TEST_MODE } from "../config.ts";
 import { minimumInterval, normalizeCheckPlan } from "../scheduler.ts";
 import { Agent, type AgentTool, type AgentToolResult } from "@earendil-works/pi-agent-core";
@@ -14,8 +14,9 @@ import { resultSchema, validateResult, type TrackingResult } from "./result.ts";
 export type InvestigationOutcome = {
   snapshots: PageSnapshot[];
 } & (
-  | { status: "submitted"; result: TrackingResult }
+  | { status: "submitted"; result: TrackingResult; reviewed: boolean; reopened: boolean }
   | { status: "skipped"; reason: string }
+  | { status: "replied"; reply: string; reason: string }
   | {
       status: "failed";
       reason: "request" | "cancelled" | "missing_result" | "browser_cleanup";
@@ -52,6 +53,9 @@ export async function investigate(
   };
   let result: TrackingResult | undefined;
   let skippedReason: string | undefined;
+  let replied: { reply: string; reason: string } | undefined;
+  let reviewed = false;
+  let reopened = false;
   let httpStatus: number | undefined;
   let snapshots: PageSnapshot[] = [];
   let failure: Failure | undefined;
@@ -64,26 +68,24 @@ export async function investigate(
     active();
     const sources = taskSources(context.memo, context.comments);
     const minInterval = minimumInterval(context.memo, context.comments);
-    // shortcut: 旧任务缺少比较基线时先正常调查一次，需要免首次调查时再补迁移。
+    const completed = context.taskState === "completed";
     const reviewRequired = !!(
-      context.previousGoal &&
       context.previousInput &&
-      context.canChangeGoal &&
-      (context.scheduledAt == null || context.scheduledAt > Date.now())
+      context.needsAnalysis &&
+      (completed || context.scheduledAt == null || context.scheduledAt > Date.now())
     );
 
     const finish: AgentTool<typeof resultSchema> = {
       name: "submit_result",
       label: "提交调查结果",
-      description:
-        "提交本轮目标理解、观察、快照引文和下次检查计划。提交后结束本轮，不发送任何消息。",
+      description: "提交本轮观察、快照引文和下次检查计划。提交后结束本轮，不发送任何消息。",
       parameters: resultSchema,
       execute: async (_id, submitted) => {
         active();
         if (result) throw new Error("本轮结果已经提交");
         if (!sources.urls.length && submitted.observation !== "needs_input")
           throw new Error("缺少正文或评论授权来源时必须请求补充");
-        validateResult(submitted, snapshots, context.previousGoal, context.canChangeGoal ?? true);
+        validateResult(submitted, snapshots);
         result = {
           ...submitted,
           nextCheck: submitted.nextCheck && normalizeCheckPlan(submitted.nextCheck, minInterval),
@@ -106,38 +108,70 @@ export async function investigate(
     }
 
     if (reviewRequired) {
-      const reviewSchema = obj({
-        investigate: bool({
-          description: "此改动是否需要在原计划之外立即调查",
-        }),
-        reason: str({ minLength: 1, description: "一句话说明判断依据" }),
-      });
-      let reviewed = false;
+      const reviewSchema = completed
+        ? obj({
+            action: oneOf(["ignore", "reply", "reopen"], {
+              description:
+                "ignore=无关改动/措辞润色；reply=直接回答用户对已完成结果的追问；reopen=换新目标/改条件/重新开启追踪",
+            }),
+            reason: str({ minLength: 1, description: "一句话说明判断依据" }),
+            reply: nullable(
+              str({
+                minLength: 1,
+                description: "action 为 reply 时给用户的简短回答；其他 action 为 null",
+              }),
+            ),
+          })
+        : obj({
+            action: oneOf(["ignore", "investigate"], {
+              description:
+                "ignore=无关改动/措辞润色，保留原计划；investigate=目标/条件/线索/链接实质变动或用户要求复查，立即调查",
+            }),
+            reason: str({ minLength: 1, description: "一句话说明判断依据" }),
+          });
+      let decided = false;
       const review: AgentTool<typeof reviewSchema> = {
         name: "review_change",
-        label: "判断改动是否需要提前调查",
-        description:
-          "比较 previousInput 与当前正文、原作者评论，判断是否需要计划外调查；无需调查则保持原目标、结论和检查时间并结束。",
+        label: "判断改动处理方式",
+        description: completed
+          ? "比较 previousInput 与当前正文及评论，决定忽略、直接回复追问或重新开启追踪。"
+          : "比较 previousInput 与当前正文及评论，决定忽略（保留原计划）或立即调查。",
         parameters: reviewSchema,
         execute: async (_id, decision) => {
           active();
-          if (reviewed) throw new Error("本轮改动已经判断");
+          if (decided) throw new Error("本轮改动已经判断");
           if (!decision.reason.trim()) throw new Error("判断依据不能为空");
-          if (decision.investigate) tools = await investigationTools();
-          else skippedReason = decision.reason;
-          reviewed = true;
+          const action = decision.action;
+          const replyText = "reply" in decision ? decision.reply : null;
+          if (action === "reply") {
+            if (!replyText?.trim()) throw new Error("reply 动作必须提供回复内容");
+            replied = { reply: replyText.trim(), reason: decision.reason };
+          } else if (replyText !== null) {
+            throw new Error("仅 reply 动作可以提供回复内容");
+          } else if (action === "ignore") {
+            skippedReason = decision.reason;
+          } else {
+            reviewed = true;
+            reopened = action === "reopen";
+            tools = await investigationTools();
+          }
+          decided = true;
           onLog?.("change_review", decision);
+          const done = action === "ignore" || action === "reply";
           return {
             content: [
               {
                 type: "text",
-                text: decision.investigate
-                  ? "需要提前调查，浏览工具现已开放，请继续并提交结果。"
-                  : "无需提前调查，保留原检查计划，本轮结束。",
+                text:
+                  action === "ignore"
+                    ? "无需提前调查，保留原状态与计划，本轮结束。"
+                    : action === "reply"
+                      ? "已记录回复，保持已完成状态，本轮结束。"
+                      : "需要调查，工具现已开放，请继续并提交结果。",
               },
             ],
             details: {},
-            terminate: !decision.investigate,
+            terminate: done,
           };
         },
       };
@@ -180,12 +214,12 @@ export async function investigate(
       prepareRequest: async () => active(),
       beforeToolCall: async () => {
         active();
-        if (result || skippedReason)
+        if (result || skippedReason || replied)
           return { block: true, reason: "本轮结果已经提交", terminate: true };
       },
       finishTurn: async () => {
         active();
-        if (result || skippedReason) return { action: "end" };
+        if (result || skippedReason || replied) return { action: "end" };
       },
     });
     if (onLog)
@@ -218,7 +252,7 @@ export async function investigate(
     await agent.prompt(investigationInput(context, Date.now()));
     active();
     if (agent.state.errorMessage) failure = "request";
-    else if (!result && !skippedReason) failure = "missing_result";
+    else if (!result && !skippedReason && !replied) failure = "missing_result";
   } catch {
     failure = signal?.aborted ? "cancelled" : "request";
   } finally {
@@ -232,6 +266,8 @@ export async function investigate(
       }
   }
   if (!failure && skippedReason) return { status: "skipped", reason: skippedReason, snapshots };
+  if (!failure && replied)
+    return { status: "replied", reply: replied.reply, reason: replied.reason, snapshots };
   if (failure || !result)
     return {
       status: "failed",
@@ -239,5 +275,5 @@ export async function investigate(
       ...(httpStatus !== undefined && { httpStatus }),
       snapshots,
     };
-  return { status: "submitted", result, snapshots };
+  return { status: "submitted", result, reviewed, reopened, snapshots };
 }

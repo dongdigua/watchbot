@@ -79,10 +79,10 @@ async function main(): Promise<void> {
           storage.completeRun(
             run.id,
             {
-              goal: context.previousGoal?.description ?? "待明确的追踪目标",
-              goalChange: context.previousGoal ? "same" : "new",
               observation: "needs_input",
+              changed: true,
               summary: "正文与评论均缺少有效授权来源",
+              notes: "",
               notification: null,
               question: TEST_MODE
                 ? "请在笔记正文或评论中补充来源链接（当前联调允许私网 HTTP/HTTPS），并说明何时算达成目标。"
@@ -132,6 +132,16 @@ async function main(): Promise<void> {
           });
           return;
         }
+        if (outcome.status === "replied") {
+          storage.skipRun(run.id, Date.now(), outcome.reply);
+          log("investigation_replied", {
+            task: task.name,
+            run: run.id,
+            reason: outcome.reason,
+            durationMs: Date.now() - started,
+          });
+          return;
+        }
         if (outcome.status !== "submitted") {
           log("investigation_failed", {
             task: task.name,
@@ -142,7 +152,10 @@ async function main(): Promise<void> {
           });
           throw new Error("调查未提交有效结果");
         }
-        storage.completeRun(run.id, outcome.result, outcome.snapshots, Date.now());
+        storage.completeRun(run.id, outcome.result, outcome.snapshots, Date.now(), {
+          reviewed: outcome.reviewed,
+          reopened: outcome.reopened,
+        });
         const updated = storage.getTask(task.name)!;
         log("investigation_finished", {
           task: task.name,

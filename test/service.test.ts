@@ -41,10 +41,10 @@ const page: PageSnapshot = {
   text: "正式发售，现可购买",
 };
 const waiting: TrackingResult = {
-  goal: "正式发售",
-  goalChange: "new",
   observation: "uncertain",
+  changed: true,
   summary: "仍在等待",
+  notes: "官网尚未上架",
   notification: null,
   question: null,
   nextCheck: { interval: "2d", reason: "等待官方更新" },
@@ -53,7 +53,9 @@ const waiting: TrackingResult = {
 const confirmed: TrackingResult = {
   ...waiting,
   observation: "satisfied",
+  changed: true,
   summary: "已正式发售",
+  notes: "商品页出现现可购买",
   nextCheck: null,
   notification: {
     title: "模型的标题",
@@ -168,17 +170,12 @@ test("无关改动保持已完成或待补充状态，旧修订不能跳过，�
     assert.equal(storage.getTask(memo.name)?.nextCheckAt, null);
     assert.equal(storage.claimDue(100 * DAY_MS), undefined);
     storage.observe({ ...memo, content: `${memo.content} 改为等二代` }, 4000);
-    storage.completeRun(
-      storage.claimDue(4000)!.id,
-      { ...waiting, goal: "二代正式发售" },
-      [page],
-      4000,
-    );
+    storage.completeRun(storage.claimDue(4000)!.id, waiting, [page], 4000, {
+      reviewed: true,
+      reopened: original.state === "completed",
+    });
     assert.equal(storage.getTask(memo.name)?.state, "tracking");
-    assert.equal(
-      storage.context(storage.getTask(memo.name)!).previousGoal?.description,
-      "二代正式发售",
-    );
+    assert.equal(storage.getTask(memo.name)?.cycle, original.state === "completed" ? 2 : 1);
   }
 });
 
@@ -221,13 +218,17 @@ test("有效观察、证据、完成和双路发送原子保存；无变化不�
     acknowledgement.map((delivery) => delivery.channel),
     ["comment"],
   );
+  assert.ok(acknowledgement[0].content.startsWith("仍在等待\n\n下次检查："));
+  assert.ok(!acknowledgement[0].content.includes("> 正式发售"), "常规进展评论不附证据块");
+  assert.ok(!acknowledgement[0].content.includes("等待官方更新"), "常规进展评论不附调度理由");
   storage.finishDelivery(acknowledgement[0].id, "memos/comment");
   const next = storage.claimDue(1000 + 2 * DAY_MS)!;
   storage.completeRun(
     next.id,
     {
       ...waiting,
-      goalChange: "same",
+      changed: false,
+      summary: "不同措辞但仍无变化",
       evidence: [{ snapshotId: "next", quote: "正式发售" }],
     },
     [{ ...page, id: "next" }],
@@ -235,14 +236,21 @@ test("有效观察、证据、完成和双路发送原子保存；无变化不�
   );
   assert.equal(storage.dueDeliveries(1000 + 2 * DAY_MS).length, 0);
   const final = storage.claimDue(1000 + 4 * DAY_MS)!;
+  const escapedPage: PageSnapshot = {
+    ...page,
+    id: "final",
+    text: "2026\\-11\\-30 正式发售，现可购买",
+  };
   storage.completeRun(
     final.id,
     {
       ...confirmed,
-      goalChange: "same",
-      evidence: [{ snapshotId: "final", quote: "现可购买" }],
+      evidence: [
+        { snapshotId: "final", quote: "2026\\-11\\-30 正式发售" },
+        { snapshotId: "final", quote: "现可购买" },
+      ],
     },
-    [{ ...page, id: "final" }],
+    [escapedPage],
     1000 + 4 * DAY_MS,
   );
   assert.equal(storage.getTask(memo.name)?.state, "completed");
@@ -253,14 +261,48 @@ test("有效观察、证据、完成和双路发送原子保存；无变化不�
     deliveries.map((delivery) => delivery.channel),
     ["comment", "gotify"],
   );
+  const expectedBody = `${confirmed.summary}\n\n${page.url}\n> 2026-11-30 正式发售\n>\n> 现可购买`;
+  assert.equal(deliveries[0].content, `${confirmed.notification!.title}\n\n${expectedBody}`);
   assert.deepEqual(JSON.parse(deliveries[1].content), {
     title: confirmed.notification!.title,
-    body: `${confirmed.summary}\n\n${page.url}\n> 现可购买\nfetched: ${new Date(page.fetchedAt).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false })}`,
+    body: expectedBody,
   });
-  assert.equal(storage.context(storage.getTask(memo.name)!).previousGoal?.completed, true);
+  assert.equal(storage.context(storage.getTask(memo.name)!).taskState, "completed");
 });
 
-test("完成后的措辞更新重评估但不重复事件；明确换目标可通知新事件", (t) => {
+test("历史上下文仅保留最近 5 条精简备忘，兼容旧库缺少 notes 的记录", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "rml-history-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const path = join(directory, "tracker.sqlite");
+  const storage = new Storage(path);
+  storage.bindScope(scope);
+  storage.applySnapshot([memo], 1000);
+  for (let index = 0; index < 6; index++) {
+    const at = 1000 + index * 2 * DAY_MS;
+    storage.completeRun(
+      storage.claimDue(at)!.id,
+      {
+        ...waiting,
+        changed: false,
+        summary: `第 ${index} 轮摘要`,
+        notes: index === 1 ? "" : `第 ${index} 轮备忘`,
+      },
+      [page],
+      at,
+    );
+  }
+  const history = storage.context(storage.getTask(memo.name)!).history!;
+  assert.equal(history.length, 5);
+  assert.deepEqual(
+    history.map((entry) => entry.notes),
+    ["第 1 轮摘要", "第 2 轮备忘", "第 3 轮备忘", "第 4 轮备忘", "第 5 轮备忘"],
+  );
+  assert.equal(history[0].observation, "uncertain");
+  assert.equal(history[0].checkedAt, new Date(1000 + 2 * DAY_MS).toISOString());
+  storage.close();
+});
+
+test("完成后的措辞更新或追问不重复通知；reopen 递增 cycle 可通知新事件", (t) => {
   const storage = database();
   t.after(() => storage.close());
   storage.completeRun(storage.claimDue(1000)!.id, confirmed, [page], 1000);
@@ -272,24 +314,35 @@ test("完成后的措辞更新重评估但不重复事件；明确换目标可�
     revised.id,
     {
       ...confirmed,
-      goalChange: "same",
       evidence: [{ snapshotId: "second", quote: "现可购买" }],
     },
     [{ ...page, id: "second" }],
     2000,
   );
   assert.equal(storage.dueDeliveries(2000).length, 0);
+  const question = { ...memo, name: "memos/ask", parent: memo.name, content: "在哪看到的？" };
+  storage.recordComments(storage.getTask(memo.name)!, [question], 2500);
+  storage.skipRun(storage.claimDue(2500)!.id, 2500, "在官网商品页看到的。");
+  assert.equal(storage.getTask(memo.name)?.state, "completed");
+  assert.equal(storage.getTask(memo.name)?.cycle, 1);
+  const replyDeliveries = storage.dueDeliveries(2500);
+  assert.deepEqual(
+    replyDeliveries.map((delivery) => ({ channel: delivery.channel, content: delivery.content })),
+    [{ channel: "comment", content: "在官网商品页看到的。" }],
+  );
+  storage.finishDelivery(replyDeliveries[0].id, "remote-reply");
   storage.observe({ ...memo, content: `${memo.content} 这次等新品二代` }, 3000);
   storage.completeRun(
     storage.claimDue(3000)!.id,
     {
       ...confirmed,
-      goal: "二代正式发售",
       evidence: [{ snapshotId: "third", quote: "现可购买" }],
     },
     [{ ...page, id: "third" }],
     3000,
+    { reviewed: true, reopened: true },
   );
+  assert.equal(storage.getTask(memo.name)?.cycle, 2);
   assert.equal(
     storage.dueDeliveries(3000).filter((delivery) => delivery.channel === "gotify").length,
     1,
@@ -301,7 +354,6 @@ test("正文修订撤销未发送交付与旧运行；可见性变化只同步�
   t.after(() => storage.close());
   storage.completeRun(storage.claimDue(1000)!.id, waiting, [page], 1000);
   const run = storage.claimDue(1000 + 2 * DAY_MS)!;
-  assert.throws(() => storage.completeRun(run.id, waiting, [page], 2000), /不能改变目标/);
   // 仅可见性变化：修订不变，待发送评论保留。
   storage.observe({ ...memo, visibility: "PUBLIC" }, 3000);
   assert.equal(storage.getTask(memo.name)?.revision, run.revision);
@@ -310,10 +362,7 @@ test("正文修订撤销未发送交付与旧运行；可见性变化只同步�
   // 正文修订：撤销旧运行与待发送交付。
   storage.observe({ ...memo, content: `${memo.content} 修订` }, 4000);
   assert.equal(storage.dueDeliveries(4000).length, 0);
-  assert.throws(
-    () => storage.completeRun(run.id, { ...confirmed, goalChange: "same" }, [page], 4000),
-    /修订已失效/,
-  );
+  assert.throws(() => storage.completeRun(run.id, confirmed, [page], 4000), /修订已失效/);
 });
 
 test("已完成任务仅可见性变化不丢失待发送 Gotify", (t) => {
@@ -424,7 +473,7 @@ test("作者评论可独立补充来源；重读保留授权，编辑和删除�
   assert.ok(storage.claimDue(4000));
 });
 
-test("作者评论可为已完成任务更换目标，处理后保留新目标且不重放评论", (t) => {
+test("作者评论可为已完成任务重新开启追踪，处理后递增 cycle 且不重放评论", (t) => {
   const storage = database();
   t.after(() => storage.close());
   storage.completeRun(storage.claimDue(1000)!.id, confirmed, [page], 1000);
@@ -437,21 +486,16 @@ test("作者评论可为已完成任务更换目标，处理后保留新目标�
   storage.recordComments(storage.getTask(memo.name)!, [comment], 2000);
   let task = storage.getTask(memo.name)!;
   assert.equal(task.memo.content, memo.content);
-  assert.equal(storage.context(task).canChangeGoal, true);
+  assert.equal(storage.context(task).needsAnalysis, true);
   assert.equal(storage.dueDeliveries(2000).length, 0);
-  storage.completeRun(
-    storage.claimDue(2000)!.id,
-    { ...waiting, goal: "二代正式发售", evidence: [] },
-    [],
-    2000,
-  );
+  storage.completeRun(storage.claimDue(2000)!.id, { ...waiting, evidence: [] }, [], 2000, {
+    reviewed: true,
+    reopened: true,
+  });
   task = storage.getTask(memo.name)!;
   assert.equal(task.state, "tracking");
-  assert.deepEqual(storage.context(task).previousGoal, {
-    description: "二代正式发售",
-    completed: false,
-  });
-  assert.equal(storage.context(task).canChangeGoal, false);
+  assert.equal(task.cycle, 2);
+  assert.equal(storage.context(task).needsAnalysis, false);
   assert.equal(storage.context(task).processedComments?.[comment.name], task.revision);
   assert.equal(storage.recordComments(task, [comment], 3000), false);
   assert.equal(storage.observe(memo, 3000), false);
@@ -508,7 +552,6 @@ test("撤销后重新验证的交付使用新评论 ID；新正文不继承旧�
     storage.claimDue(2000)!.id,
     {
       ...confirmed,
-      goalChange: "same",
       evidence: [{ snapshotId: "revalidated", quote: "现可购买" }],
     },
     [{ ...page, id: "revalidated" }],

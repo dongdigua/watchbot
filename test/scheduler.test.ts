@@ -121,10 +121,10 @@ test("正文和评论设置变化触发重新规划，持久化使用当前下�
   const body = { ...memo, content: `${memo.content} min_interval(10m)` };
   storage.applySnapshot([body], now);
   const result = {
-    goal: "等待发售",
-    goalChange: "new" as const,
     observation: "uncertain" as const,
+    changed: true,
     summary: "尚未发售",
+    notes: "暂无消息",
     notification: null,
     question: null,
     nextCheck: { interval: "1m", reason: "及时检查" },
@@ -141,29 +141,14 @@ test("正文和评论设置变化触发重新规划，持久化使用当前下�
   };
   storage.recordComments(storage.getTask(memo.name)!, [comment], now + 1);
   assert.equal(storage.getTask(memo.name)?.nextCheckAt, now + 1);
-  storage.completeRun(
-    storage.claimDue(now + 1)!.id,
-    { ...result, goalChange: "same" },
-    [],
-    now + 1,
-  );
+  storage.completeRun(storage.claimDue(now + 1)!.id, result, [], now + 1);
   assert.equal(storage.getTask(memo.name)?.nextCheckAt, now + 1 + 120_000);
   storage.recordComments(storage.getTask(memo.name)!, [], now + 2);
-  storage.completeRun(
-    storage.claimDue(now + 2)!.id,
-    { ...result, goalChange: "same" },
-    [],
-    now + 2,
-  );
+  storage.completeRun(storage.claimDue(now + 2)!.id, result, [], now + 2);
   assert.equal(storage.getTask(memo.name)?.nextCheckAt, now + 2 + 600_000);
   storage.observe(memo, now + 3);
   assert.equal(storage.getTask(memo.name)?.nextCheckAt, now + 3);
-  storage.completeRun(
-    storage.claimDue(now + 3)!.id,
-    { ...result, goalChange: "same" },
-    [],
-    now + 3,
-  );
+  storage.completeRun(storage.claimDue(now + 3)!.id, result, [], now + 3);
   assert.equal(storage.getTask(memo.name)?.nextCheckAt, now + 3 + DAY_MS / 2);
 });
 
@@ -245,10 +230,10 @@ test("原子领取最早到期任务且全局低并发；待补充任务先完�
   storage.completeRun(
     clarification.id,
     {
-      goal: "等待明确目标",
-      goalChange: "new",
       observation: "needs_input",
+      changed: true,
       summary: "缺少来源",
+      notes: "",
       notification: null,
       question: "请补充来源",
       nextCheck: null,
