@@ -1,8 +1,8 @@
+import { createHash } from "node:crypto";
 import { loadModelConfig } from "./config.ts";
 import { MemosClient } from "./memos/client.ts";
-import { MemosSync } from "./memos/sync.ts";
-import { Storage } from "./storage.ts";
 import { investigate } from "./tracking/run.ts";
+import type { InvestigationContext } from "./tracking/prompts.ts";
 
 function fail(message: string): void {
   console.error(message);
@@ -27,7 +27,6 @@ async function main(): Promise<void> {
     fail("模型预览需要 MEMOS_URL 和 MEMOS_API_KEY 环境变量");
     return;
   }
-  const storage = new Storage(":memory:");
   const controller = new AbortController();
   const stop = () => controller.abort();
   process.once("SIGINT", stop);
@@ -35,50 +34,51 @@ async function main(): Promise<void> {
   try {
     const { signal } = controller;
     const client = new MemosClient(process.env.MEMOS_URL, process.env.MEMOS_API_KEY);
-    const sync = new MemosSync(storage, client, await client.discoverScope(signal));
-    await sync.poll(Date.now(), signal);
-    const task = await sync.prepare(args[0], Date.now(), signal, false);
-    if (!task) throw new Error("任务已失效");
-    const execution = sync.execution(task);
-    try {
-      const outcome = await investigate(
-        config,
-        storage.context(task),
-        new URL(process.env.LIGHTPANDA_MCP_URL ?? "http://127.0.0.1:8000/mcp"),
-        execution.assertCurrent,
-        AbortSignal.any([signal, execution.signal]),
-      );
-      await sync.prepare(task.name, Date.now(), signal, false);
-      execution.assertCurrent();
-      console.log(
-        JSON.stringify(
-          {
-            mode: "preview",
-            task: task.name,
-            revision: task.revision,
-            ...outcome,
-            snapshots: outcome.snapshots.map(({ id, url, fetchedAt, httpStatus }) => ({
-              id,
-              url,
-              fetchedAt,
-              httpStatus,
-            })),
-          },
-          null,
-          2,
-        ),
-      );
-      if (outcome.status !== "submitted") process.exitCode = 1;
-    } finally {
-      execution.close();
-    }
+    const scope = await client.discoverScope(signal);
+    const memo = (await client.listTasks(scope, signal)).find((item) => item.name === args[0]);
+    if (!memo) throw new Error("任务已失效");
+    // 预览不写入任何服务：没有历史与比较基线，只带当前正文与作者评论。
+    const comments = await client.listComments(scope, memo, signal);
+    const bodyHash = createHash("sha256").update(memo.content).digest("hex");
+    const context: InvestigationContext = {
+      memo,
+      revision: 1,
+      taskState: "tracking",
+      bodyHash,
+      comments,
+      commentBodyHashes: Object.fromEntries(comments.map((item) => [item.name, bodyHash])),
+    };
+    const outcome = await investigate(
+      config,
+      context,
+      new URL(process.env.LIGHTPANDA_MCP_URL ?? "http://127.0.0.1:8000/mcp"),
+      () => {},
+      signal,
+    );
+    console.log(
+      JSON.stringify(
+        {
+          mode: "preview",
+          task: memo.name,
+          ...outcome,
+          snapshots: outcome.snapshots.map(({ id, url, fetchedAt, httpStatus }) => ({
+            id,
+            url,
+            fetchedAt,
+            httpStatus,
+          })),
+        },
+        null,
+        2,
+      ),
+    );
+    if (outcome.status !== "submitted") process.exitCode = 1;
   } catch {
     fail("模型预览未完成：任务授权变化、服务请求失败或执行已取消；地址和凭据已省略");
   } finally {
     controller.abort();
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);
-    storage.close();
   }
 }
 

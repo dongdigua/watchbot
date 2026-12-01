@@ -42,7 +42,6 @@ export interface InvestigationContext {
   knownSources?: string[];
   comments?: Memo[];
   commentBodyHashes?: Record<string, string>;
-  processedComments?: Record<string, number | null>;
   bodyHash?: string;
   previousInput?: TaskInput;
   scheduledAt?: number | null;
@@ -68,6 +67,9 @@ export function investigationInput(context: InvestigationContext, now: number): 
   const sources = taskSources(context.memo, context.comments);
   const allowed = new Set(sources.hostnames);
   const input = taskInput(context);
+  const previous = new Map(
+    (context.previousInput?.authorComments ?? []).map((comment) => [comment.uid, comment.content]),
+  );
   const annotated = input.authorComments.map((comment) => ({
     uid: comment.uid,
     content: comment.content,
@@ -75,11 +77,9 @@ export function investigationInput(context: InvestigationContext, now: number): 
     ...(context.commentBodyHashes?.[comment.uid] !== undefined &&
       context.commentBodyHashes[comment.uid] !== context.bodyHash && { fromPreviousBody: true }),
   }));
-  const newComments = annotated.filter(
-    (comment) => (context.processedComments?.[comment.uid] ?? null) === null,
-  );
+  const newComments = annotated.filter((comment) => previous.get(comment.uid) !== comment.content);
   const previousComments = annotated.filter(
-    (comment) => (context.processedComments?.[comment.uid] ?? null) !== null,
+    (comment) => previous.get(comment.uid) === comment.content,
   );
   return JSON.stringify({
     task: context.memo.name,

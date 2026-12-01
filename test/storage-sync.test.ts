@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Storage } from "../src/storage.ts";
-import { MemosSync } from "../src/memos/sync.ts";
+import { prepareTask, syncTasks, type TaskClient } from "../src/memos/sync.ts";
 import { MemosError, type Memo, type TrackingScope } from "../src/memos/client.ts";
 
 const scope: TrackingScope = {
@@ -12,9 +12,8 @@ const scope: TrackingScope = {
   author: "users/owner",
   robot: "users/bot",
 };
-type Client = ConstructorParameters<typeof MemosSync>[1];
 
-function client(overrides: Partial<Client>): Client {
+function client(overrides: Partial<TaskClient>): TaskClient {
   return {
     listTasks: async () => [memo],
     getTask: async () => memo,
@@ -42,7 +41,7 @@ function database() {
   return storage;
 }
 
-test("任务持久化修订与授权，重启后必须重新确认权限且不能自动改选范围", (t) => {
+test("任务持久化修订与授权，重启后不能自动改选范围", (t) => {
   const directory = mkdtempSync(join(tmpdir(), "rml-storage-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const path = join(directory, "tracker.sqlite");
@@ -53,6 +52,7 @@ test("任务持久化修订与授权，重启后必须重新确认权限且不�
   assert.equal(original.revision, 1);
   assert.equal(original.nextCheckAt, 1000);
   assert.equal(original.needsAnalysis, true);
+  assert.equal(original.cycle, 1);
   assert.deepEqual(original.hostnames, ["example.com"]);
   first.close();
 
@@ -60,8 +60,8 @@ test("任务持久化修订与授权，重启后必须重新确认权限且不�
   t.after(() => restored.close());
   restored.bindScope({ ...scope });
   assert.throws(() => restored.bindScope({ ...scope, author: "users/other" }), /询问用户/);
-  assert.throws(() => restored.assertCurrent(memo.name, 1), /授权未确认/);
   assert.equal(restored.getTask(memo.name)?.state, "tracking");
+  assert.equal(restored.getTask(memo.name)?.nextCheckAt, 1000);
   restored.applySnapshot([memo], 2000);
   assert.equal(restored.assertCurrent(memo.name, 1).nextCheckAt, 1000);
 });
@@ -126,123 +126,133 @@ test("缺少有效来源进入待补充，加入来源后恢复；评论不作�
   assert.throws(() => storage.observe({ ...memo, parent: "memos/parent" }, 3000), /绑定范围/);
 });
 
-test("正文更新立即撤销旧执行，工具与结果保存可复用同一修订检查", async (t) => {
+test("动作前重读正文与作者评论：改动立即推进修订，机器人和其他作者评论不参与", async (t) => {
   const storage = database();
   t.after(() => storage.close());
-  let current = memo;
-  const sync = new MemosSync(storage, client({ getTask: async () => current }), scope);
-  await sync.poll(1000);
-  const execution = sync.execution(storage.getTask(memo.name)!);
-  execution.assertCurrent();
-  current = { ...memo, content: "#track https://new.example/" };
-  await sync.revalidate(memo.name, 2000);
-  assert.equal(execution.signal.aborted, true);
-  assert.throws(execution.assertCurrent, /修订已失效/);
-  assert.deepEqual(storage.getTask(memo.name)?.hostnames, ["new.example"]);
-  execution.close();
-  const next = sync.execution(storage.getTask(memo.name)!);
-  next.assertCurrent();
-  sync.suspend(memo.name);
-  assert.equal(next.signal.aborted, true);
-  assert.equal(storage.getTask(memo.name)?.verified, false);
-  next.close();
-  await sync.poll(5000);
-  const restored = sync.execution(storage.getTask(memo.name)!);
-  sync.cancelAll();
-  assert.equal(restored.signal.aborted, true);
-  restored.close();
-});
-
-test("分页或认证失败不伪装成任务删除，但停止依赖旧授权的工作", async (t) => {
-  const storage = database();
-  t.after(() => storage.close());
-  let failure = false;
-  const sync = new MemosSync(
-    storage,
-    client({
-      listTasks: async () => {
-        if (failure) throw new MemosError(503);
-        return [memo];
-      },
-    }),
-    scope,
-  );
-  await sync.poll(1000);
-  const execution = sync.execution(storage.getTask(memo.name)!);
-  failure = true;
-  await assert.rejects(sync.poll(2000), /503/);
-  assert.equal(storage.getTask(memo.name)?.state, "tracking");
-  assert.equal(storage.getTask(memo.name)?.revision, 1);
-  assert.equal(storage.getTask(memo.name)?.verified, false);
-  assert.equal(execution.signal.aborted, true);
-  assert.throws(execution.assertCurrent, /授权未确认/);
-  execution.close();
-  failure = false;
-  await sync.poll(3000);
-  assert.equal(storage.assertCurrent(memo.name, 1).nextCheckAt, 1000);
-});
-
-test("逐条重读的 403、404 和无效范围停用任务，暂时故障仅暂停授权", async (t) => {
-  for (const status of [404, 503, 0]) {
-    const storage = database();
-    t.after(() => storage.close());
-    const sync = new MemosSync(
+  let current: Memo | undefined = memo;
+  const botComment = {
+    ...memo,
+    name: "memos/bot-comment",
+    parent: memo.name,
+    creator: scope.robot,
+    content: "机器人结论",
+  };
+  const strangerComment = { ...botComment, name: "memos/stranger", creator: "users/other" };
+  const sync = () =>
+    prepareTask(
       storage,
       client({
-        getTask: async () => {
-          if (status) throw new MemosError(status);
-          return undefined;
-        },
+        getTask: async () => current,
+        listComments: async () => [botComment, strangerComment],
       }),
       scope,
+      memo.name,
+      1000,
     );
-    await sync.poll(1000);
-    const execution = sync.execution(storage.getTask(memo.name)!);
-    if ([404, 0].includes(status)) {
-      assert.equal(await sync.revalidate(memo.name, 2000), undefined);
-      assert.equal(storage.getTask(memo.name)?.state, "inactive");
-    } else {
-      await assert.rejects(sync.revalidate(memo.name, 2000), MemosError);
+  await syncTasks(storage, client({}), scope, 1000);
+  const prepared = await sync();
+  assert.equal(prepared?.comments.length, 0, "只保存原作者评论");
+  assert.equal(storage.getTask(memo.name)?.revision, 1);
+
+  const authorComment = {
+    ...memo,
+    name: "memos/source",
+    parent: memo.name,
+    content: "来源：https://comment.example/product",
+  };
+  const changed = await prepareTask(
+    storage,
+    client({ getTask: async () => current, listComments: async () => [authorComment] }),
+    scope,
+    memo.name,
+    2000,
+  );
+  assert.equal(changed?.revision, 2);
+  assert.deepEqual(changed?.hostnames, ["example.com", "comment.example"]);
+  assert.equal(changed?.needsAnalysis, true);
+
+  current = { ...memo, content: "#track https://new.example/" };
+  const revalidated = await prepareTask(
+    storage,
+    client({ getTask: async () => current, listComments: async () => [] }),
+    scope,
+    memo.name,
+    3000,
+  );
+  assert.deepEqual(revalidated?.hostnames, ["new.example"]);
+  assert.throws(() => storage.assertCurrent(memo.name, 2), /修订已失效/);
+  await assert.rejects(prepareTask(storage, client({}), scope, "memos/unbound", 4000), /未绑定/);
+});
+
+test("重读的 403、404 与无效范围停用任务，暂时故障保留任务并抛出", async (t) => {
+  for (const status of [404, 403, 503]) {
+    const storage = database();
+    t.after(() => storage.close());
+    await syncTasks(storage, client({}), scope, 1000);
+    const failing = client({
+      getTask: async () => {
+        throw new MemosError(status);
+      },
+    });
+    if (status === 503) {
+      await assert.rejects(prepareTask(storage, failing, scope, memo.name, 2000), MemosError);
       assert.equal(storage.getTask(memo.name)?.state, "tracking");
-      assert.equal(storage.getTask(memo.name)?.verified, false);
+      assert.equal(storage.getTask(memo.name)?.revision, 1);
+    } else {
+      assert.equal(await prepareTask(storage, failing, scope, memo.name, 2000), undefined);
+      assert.equal(storage.getTask(memo.name)?.state, "inactive");
     }
-    assert.equal(execution.signal.aborted, true);
-    execution.close();
   }
 });
 
-test("列表同步与执行前重读串行，防止迟到旧列表覆盖刚观察到的修订", async (t) => {
+test("机器人自有评论按实际差异同步权限，单条 404 不阻塞其余评论", async (t) => {
   const storage = database();
   t.after(() => storage.close());
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const order: string[] = [];
-  const current = { ...memo, content: "#track https://new.example/" };
-  const sync = new MemosSync(
+  await syncTasks(storage, client({}), scope, 1000);
+  const shared = {
+    ...memo,
+    name: "memos/bot-ok",
+    parent: memo.name,
+    creator: scope.robot,
+    content: "旧结论",
+    visibility: "PRIVATE",
+  };
+  const missing = { ...shared, name: "memos/bot-missing" };
+  const patched: string[] = [];
+  const prepared = await prepareTask(
     storage,
     client({
-      listTasks: async () => {
-        order.push("list");
-        await gate;
-        return [memo];
-      },
-      getTask: async () => {
-        order.push("get");
-        return current;
+      listComments: async () => [shared, missing],
+      setCommentPermissions: async (_scope, comment) => {
+        patched.push(comment.name);
+        if (comment.name === missing.name) throw new MemosError(404);
+        return { ...comment, visibility: memo.visibility };
       },
     }),
     scope,
+    memo.name,
+    1000,
   );
-  const polling = sync.poll(1000);
-  const revalidation = sync.revalidate(memo.name, 2000);
-  await Promise.resolve();
-  assert.deepEqual(order, ["list"]);
-  release();
-  await Promise.all([polling, revalidation]);
-  assert.deepEqual(order, ["list", "get"]);
-  assert.equal(storage.getTask(memo.name)?.revision, 2);
-  assert.deepEqual(storage.getTask(memo.name)?.hostnames, ["new.example"]);
-  await assert.rejects(sync.revalidate("memos/unbound", 3000), /未绑定/);
+  assert.deepEqual(patched, [shared.name, missing.name]);
+  assert.equal(prepared?.revision, 1, "评论权限维护不推进修订");
+});
+
+test("列表同步失败不伪装成任务删除，恢复后保留原计划", async (t) => {
+  const storage = database();
+  t.after(() => storage.close());
+  let failure = false;
+  const flaky = client({
+    listTasks: async () => {
+      if (failure) throw new MemosError(503);
+      return [memo];
+    },
+  });
+  await syncTasks(storage, flaky, scope, 1000);
+  failure = true;
+  await assert.rejects(syncTasks(storage, flaky, scope, 2000), /503/);
+  assert.equal(storage.getTask(memo.name)?.state, "tracking");
+  assert.equal(storage.getTask(memo.name)?.revision, 1);
+  failure = false;
+  await syncTasks(storage, flaky, scope, 3000);
+  assert.equal(storage.assertCurrent(memo.name, 1).nextCheckAt, 1000);
 });

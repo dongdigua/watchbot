@@ -77,7 +77,6 @@ export async function deliverPending(
           delivery.content,
           signal,
         );
-        storage.rememberOwnComment(task.name, comment);
         remoteName = comment.name;
       } else {
         const notification = JSON.parse(delivery.content) as {

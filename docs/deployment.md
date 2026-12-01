@@ -59,6 +59,13 @@ systemctl --user daemon-reload
 systemctl --user start watchbot-pod.service
 ```
 
+从旧版数据库升级（旧库含 `runs` / `observations` / `comments` / `task_inputs` / `goals` / `events` 表）时，停服务、备份后用新镜像跑一次性合并脚本；脚本幂等，输出各项迁移计数，可重复执行：
+
+```sh
+podman run --rm -v ~/watchbot/data:/app/data:Z,U \
+  localhost/watchbot:latest node src/migrate.ts
+```
+
 在线备份应使用 SQLite 备份接口，不能仅复制正在写入的主数据库。恢复时保持目录映射和原绑定身份，并检查计划、证据及发送去重。若进程被强制杀死，重启将遗留运行标为中断，先重新确认任务授权，不重放错过的全部周期。
 
 Memos 评论使用稳定 ID 减少重试重复；Gotify 在发送成功、记账前崩溃的窗口仍可能重复。服务端接收不代表用户已读，后续收紧权限也不能撤回已发送消息。

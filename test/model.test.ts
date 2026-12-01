@@ -1060,7 +1060,7 @@ test("完整常驻入口：调查与交付可恢复；完成后无关评论只�
   const modelOutputs = entries.filter((entry) => /^\S+ model_output /.test(entry));
   assert.equal(modelOutputs.length, 1);
   for (const entry of modelOutputs) {
-    for (const key of ["task", "revision", "run"]) {
+    for (const key of ["task", "revision"]) {
       const identity = finished.match(new RegExp(`\\b${key}=(?:"[^"]*"|\\S+)`))![0];
       assert.ok(entry.includes(identity));
     }
@@ -1145,7 +1145,12 @@ test("提示词仅接收任务数据，过滤其他作者和机器人评论、�
             content: "unrelated-secret-text https://unrelated.example/",
           },
         ],
-        processedComments: { [processed.name]: 1 },
+        previousInput: {
+          body: context.memo.content,
+          authorComments: [
+            { uid: processed.name, content: processed.content, updateTime: processed.updateTime },
+          ],
+        },
         knownSources: [
           "https://example.com/known",
           "https://comment.example/known",

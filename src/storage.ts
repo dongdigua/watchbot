@@ -10,7 +10,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
-import { taskSources } from "./browser/policy.ts";
+import { taskSources, assertAllowedUrl } from "./browser/policy.ts";
 import { minimumInterval, nextCheckAt, type CheckPlan } from "./scheduler.ts";
 import { isTrackingMemo, type Memo, type TrackingScope } from "./memos/client.ts";
 
@@ -26,6 +26,14 @@ export interface Delivery {
 }
 
 export type TaskState = "tracking" | "awaiting" | "completed" | "inactive";
+
+/** 上次已处理的正文与作者评论，用于判断用户这次改了什么。 */
+export interface LastInput {
+  input: TaskInput;
+  revision: number;
+  state: TaskState;
+}
+
 export interface Task {
   name: string;
   memo: Memo;
@@ -33,26 +41,22 @@ export interface Task {
   revision: number;
   cycle: number;
   state: TaskState;
-  verified: boolean;
   needsAnalysis: boolean;
   urls: string[];
   hostnames: string[];
+  /** 只保存原作者评论；机器人评论每次从 Memos 重读，不参与任务状态。 */
+  comments: Memo[];
+  commentBodyHashes: Record<string, string>;
+  lastInput: LastInput | null;
+  history: HistoryEntry[];
+  knownSources: string[];
+  failures: number;
+  retryAt: number | null;
   nextCheckAt: number | null;
   scheduleReason: string;
 }
 
-export type RunState = "running" | "finished" | "failed" | "cancelled" | "interrupted";
-export type RunError = "network" | "rate_limit" | "model";
-export interface Run {
-  id: string;
-  task: string;
-  revision: number;
-  state: RunState;
-  startedAt: number;
-  finishedAt: number | null;
-  retryAt: number | null;
-  errorCode: RunError | null;
-}
+type StoredComment = { memo: Memo; bodyHash: string };
 
 type TaskRow = {
   name: string;
@@ -61,28 +65,44 @@ type TaskRow = {
   revision: number;
   cycle: number;
   state: TaskState;
-  verified: number;
   needs_analysis: number;
   urls: string;
   hostnames: string;
+  comments: string;
+  last_input: string | null;
+  history: string;
+  known_sources: string;
+  failures: number;
+  retry_at: number | null;
   next_check_at: number | null;
   schedule_reason: string;
 };
 
-const readTask = (row: TaskRow): Task => ({
-  name: row.name,
-  memo: JSON.parse(row.memo) as Memo,
-  bodyHash: row.body_hash,
-  revision: row.revision,
-  cycle: row.cycle,
-  state: row.state,
-  verified: Boolean(row.verified),
-  needsAnalysis: Boolean(row.needs_analysis),
-  urls: JSON.parse(row.urls) as string[],
-  hostnames: JSON.parse(row.hostnames) as string[],
-  nextCheckAt: row.next_check_at,
-  scheduleReason: row.schedule_reason,
-});
+const readTask = (row: TaskRow): Task => {
+  const comments = JSON.parse(row.comments) as StoredComment[];
+  return {
+    name: row.name,
+    memo: JSON.parse(row.memo) as Memo,
+    bodyHash: row.body_hash,
+    revision: row.revision,
+    cycle: row.cycle,
+    state: row.state,
+    needsAnalysis: Boolean(row.needs_analysis),
+    urls: JSON.parse(row.urls) as string[],
+    hostnames: JSON.parse(row.hostnames) as string[],
+    comments: comments.map((comment) => comment.memo),
+    commentBodyHashes: Object.fromEntries(
+      comments.map((comment) => [comment.memo.name, comment.bodyHash]),
+    ),
+    lastInput: row.last_input ? (JSON.parse(row.last_input) as LastInput) : null,
+    history: JSON.parse(row.history) as HistoryEntry[],
+    knownSources: JSON.parse(row.known_sources) as string[],
+    failures: row.failures,
+    retryAt: row.retry_at,
+    nextCheckAt: row.next_check_at,
+    scheduleReason: row.schedule_reason,
+  };
+};
 
 const shortLocalTime = new Intl.DateTimeFormat("zh-CN", {
   timeZone: "Asia/Shanghai",
@@ -120,17 +140,6 @@ function formatEvidence(evidence: TrackingResult["evidence"], snapshots: PageSna
     .join("\n\n");
 }
 
-function historyEntry(row: { result: string; started_at: number }): HistoryEntry {
-  const parsed = JSON.parse(row.result) as Partial<TrackingResult>;
-  // 旧版本 observations 无 notes 字段，回退读取旧 summary 以兼容升级。
-  const notes = parsed.notes?.trim() || parsed.summary?.trim() || "";
-  return {
-    checkedAt: new Date(row.started_at).toISOString(),
-    observation: parsed.observation ?? "uncertain",
-    notes,
-  };
-}
-
 export function retryDelay(failures: number): number {
   return Math.min(60 * 60_000, 60_000 * 2 ** Math.min(failures, 6));
 }
@@ -159,32 +168,22 @@ export class Storage {
         revision INTEGER NOT NULL CHECK (revision > 0),
         cycle INTEGER NOT NULL DEFAULT 1 CHECK (cycle > 0),
         state TEXT NOT NULL CHECK (state IN ('tracking', 'awaiting', 'completed', 'inactive')),
-        verified INTEGER NOT NULL CHECK (verified IN (0, 1)),
         needs_analysis INTEGER NOT NULL CHECK (needs_analysis IN (0, 1)),
         urls TEXT NOT NULL,
         hostnames TEXT NOT NULL,
+        comments TEXT NOT NULL,
+        last_input TEXT,
+        history TEXT NOT NULL,
+        known_sources TEXT NOT NULL,
+        failures INTEGER NOT NULL,
+        retry_at INTEGER,
         next_check_at INTEGER,
         schedule_reason TEXT NOT NULL
       );
-      CREATE TABLE IF NOT EXISTS runs (
+      CREATE TABLE IF NOT EXISTS snapshots (
         id TEXT PRIMARY KEY,
         task TEXT NOT NULL REFERENCES tasks(name),
-        revision INTEGER NOT NULL,
-        state TEXT NOT NULL CHECK (state IN ('running', 'finished', 'failed', 'cancelled', 'interrupted')),
-        started_at INTEGER NOT NULL,
-        finished_at INTEGER,
-        retry_at INTEGER,
-        error_code TEXT CHECK (error_code IN ('network', 'rate_limit', 'model'))
-      );
-      CREATE TABLE IF NOT EXISTS observations (
-        run TEXT PRIMARY KEY REFERENCES runs(id), result TEXT NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS task_inputs (
-        task TEXT PRIMARY KEY REFERENCES tasks(name), input TEXT NOT NULL,
-        revision INTEGER NOT NULL, state TEXT NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS snapshots (
-        id TEXT PRIMARY KEY, run TEXT NOT NULL REFERENCES runs(id), data TEXT NOT NULL
+        data TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS outbox (
         id TEXT PRIMARY KEY, dedup_key TEXT NOT NULL UNIQUE, task TEXT NOT NULL REFERENCES tasks(name),
@@ -192,33 +191,8 @@ export class Storage {
         content TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('pending', 'sent', 'cancelled')),
         attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL, remote_name TEXT
       );
-      CREATE TABLE IF NOT EXISTS comments (
-        name TEXT PRIMARY KEY, task TEXT NOT NULL REFERENCES tasks(name), memo TEXT NOT NULL,
-        hash TEXT NOT NULL, body_hash TEXT NOT NULL, processed_revision INTEGER
-      );
       CREATE INDEX IF NOT EXISTS outbox_due ON outbox(state, retry_at);
-      CREATE INDEX IF NOT EXISTS tasks_due ON tasks(verified, state, next_check_at);
-      CREATE INDEX IF NOT EXISTS runs_task ON runs(task, revision, state);
-      UPDATE runs SET state = 'interrupted' WHERE state = 'running';
-      UPDATE tasks SET verified = 0;
     `);
-    // 重启后按最后完成时间重算，不重放错过的周期，保留用户设置的短下限。
-    for (const row of this.#all<TaskRow & { last_check_at: number }>(`
-      SELECT tasks.*, COALESCE(
-        (SELECT MAX(runs.finished_at) FROM runs JOIN observations ON observations.run = runs.id
-          WHERE runs.task = tasks.name),
-        (SELECT MAX(finished_at) FROM runs WHERE runs.task = tasks.name AND runs.state = 'finished')
-      ) AS last_check_at FROM tasks
-      WHERE state = 'tracking' AND needs_analysis = 0 AND next_check_at IS NOT NULL
-      AND EXISTS (SELECT 1 FROM runs WHERE runs.task = tasks.name AND runs.state = 'finished')`)) {
-      const { memo, name } = readTask(row);
-      const interval = minimumInterval(memo, this.#comments(name));
-      this.#run(
-        "UPDATE tasks SET next_check_at = MAX(next_check_at, ?) WHERE name = ?",
-        nextCheckAt({ interval, reason: "恢复检查计划" }, row.last_check_at, interval),
-        name,
-      );
-    }
   }
 
   close(): void {
@@ -288,7 +262,7 @@ export class Storage {
   observe(memo: Memo, now: number): boolean {
     if (!isTrackingMemo(memo, this.#scope())) throw new Error("拒绝保存不属于绑定范围的任务");
     const current = this.getTask(memo.name);
-    const comments = this.#comments(memo.name);
+    const comments = current?.comments ?? [];
     const sources = taskSources(memo, comments);
     const bodyHash = createHash("sha256").update(memo.content).digest("hex");
     const minimumChanged =
@@ -304,7 +278,7 @@ export class Storage {
       !!current &&
       current.state !== "inactive" &&
       !(current.state === "tracking" && minimumChanged) &&
-      (!changed || !!this.#get("SELECT 1 FROM task_inputs WHERE task = ?", memo.name));
+      (!changed || !!current.lastInput);
     const hasSources = sources.urls.length > 0;
     const state: TaskState = !hasSources
       ? "awaiting"
@@ -314,12 +288,16 @@ export class Storage {
           ? current.state
           : "tracking";
     this.#run(
-      `INSERT INTO tasks (name, memo, body_hash, revision, cycle, state, verified, needs_analysis, urls, hostnames, next_check_at, schedule_reason)
-      VALUES (?, ?, ?, ?, 1, ?, 1, ?, ?, ?, ?, ?)
+      `INSERT INTO tasks (name, memo, body_hash, revision, cycle, state, needs_analysis,
+        urls, hostnames, comments, last_input, history, known_sources, failures, retry_at,
+        next_check_at, schedule_reason)
+      VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, NULL, '[]', '[]', 0, NULL, ?, ?)
       ON CONFLICT(name) DO UPDATE SET
         memo = excluded.memo, body_hash = excluded.body_hash, revision = excluded.revision,
-        state = excluded.state, verified = 1, needs_analysis = excluded.needs_analysis,
+        state = excluded.state, needs_analysis = excluded.needs_analysis,
         urls = excluded.urls, hostnames = excluded.hostnames,
+        failures = CASE WHEN excluded.revision > tasks.revision THEN 0 ELSE tasks.failures END,
+        retry_at = CASE WHEN excluded.revision > tasks.revision THEN NULL ELSE tasks.retry_at END,
         next_check_at = excluded.next_check_at, schedule_reason = excluded.schedule_reason`,
       memo.name,
       JSON.stringify(memo),
@@ -329,6 +307,12 @@ export class Storage {
       Number(changed || current?.needsAnalysis),
       JSON.stringify(sources.urls),
       JSON.stringify(sources.hostnames),
+      JSON.stringify(
+        comments.map((comment) => ({
+          memo: comment,
+          bodyHash: current!.commentBodyHashes[comment.name] ?? bodyHash,
+        })),
+      ),
       keepSchedule ? current.nextCheckAt : hasSources && state !== "completed" ? now : null,
       keepSchedule
         ? current.scheduleReason
@@ -348,12 +332,11 @@ export class Storage {
     const task = this.getTask(name);
     if (!task || task.state === "inactive") return false;
     this.#run(
-      `UPDATE tasks SET state = 'inactive', verified = 0, revision = revision + 1,
-      next_check_at = NULL, schedule_reason = '任务已撤销或不可读' WHERE name = ?`,
+      `UPDATE tasks SET state = 'inactive', revision = revision + 1, next_check_at = NULL,
+      last_input = NULL, schedule_reason = '任务已撤销或不可读' WHERE name = ?`,
       name,
     );
     this.#cancelDeliveries(name);
-    this.#run("DELETE FROM task_inputs WHERE task = ?", name);
     return true;
   }
 
@@ -373,157 +356,78 @@ export class Storage {
     });
   }
 
-  suspend(name?: string): void {
-    if (name === undefined) this.#db.exec("UPDATE tasks SET verified = 0");
-    else this.#run("UPDATE tasks SET verified = 0 WHERE name = ?", name);
-  }
-
-  getRun(id: string): Run | undefined {
-    return this.#get<Run>(
-      `SELECT id, task, revision, state, started_at AS startedAt,
-      finished_at AS finishedAt, retry_at AS retryAt, error_code AS errorCode
-      FROM runs WHERE id = ?`,
-      id,
-    );
-  }
-
-  claimDue(now: number): Run | undefined {
-    return this.#tx(() => {
-      const row = this.#get<{ name: string; revision: number }>(
-        `SELECT tasks.name, tasks.revision FROM tasks
-        WHERE verified = 1 AND state != 'inactive'
-        AND (next_check_at <= ? OR (needs_analysis = 1 AND
-          (next_check_at IS NULL OR EXISTS (SELECT 1 FROM task_inputs WHERE task = tasks.name))))
-        AND NOT EXISTS (SELECT 1 FROM runs WHERE state = 'running')
-        AND NOT EXISTS (SELECT 1 FROM runs WHERE runs.task = tasks.name
-          AND runs.revision = tasks.revision AND runs.state = 'failed' AND retry_at > ?)
-        ORDER BY next_check_at, name LIMIT 1`,
-        now,
-        now,
-      );
-      if (!row) return;
-      const id = randomUUID();
-      this.#run(
-        `INSERT INTO runs (id, task, revision, state, started_at)
-        VALUES (?, ?, ?, 'running', ?)`,
-        id,
-        row.name,
-        row.revision,
-        now,
-      );
-      return this.getRun(id);
-    });
-  }
-
-  #running(id: string): Run {
-    const run = this.getRun(id);
-    if (!run || run.state !== "running") throw new Error("运行不存在或已结束");
-    return run;
-  }
-
-  #currentRun(id: string): { run: Run; task: Task } {
-    const run = this.#running(id);
-    const task = this.getTask(run.task);
-    if (!task || !task.verified || task.state === "inactive" || task.revision !== run.revision)
-      throw new Error("任务授权未确认、已撤销或修订已失效");
-    return { run, task };
-  }
-
-  #finish(id: string, state: RunState, now: number): void {
-    this.#run("UPDATE runs SET state = ?, finished_at = ? WHERE id = ?", state, now, id);
-  }
-
-  scheduleRun(id: string, plan: CheckPlan, now: number): void {
-    const { task } = this.#currentRun(id);
-    if (task.state !== "tracking") throw new Error("只有追踪中的任务可以安排定期检查");
-    const due = nextCheckAt(plan, now, minimumInterval(task.memo, this.#comments(task.name)));
-    this.#tx(() => {
-      this.#run(
-        "UPDATE tasks SET next_check_at = ?, schedule_reason = ?, needs_analysis = 0 WHERE name = ?",
-        due,
-        plan.reason.trim(),
-        task.name,
-      );
-      this.#finish(id, "finished", now);
-    });
-  }
-
-  failRun(id: string, errorCode: RunError, now: number, retryAt: number): void {
-    this.#running(id);
-    this.#run(
-      "UPDATE runs SET state = 'failed', error_code = ?, finished_at = ?, retry_at = ? WHERE id = ?",
-      errorCode,
+  /** 领取下一个到期任务：退避中的任务不领取，已完成任务只在用户改动后被领取。 */
+  claimDue(now: number): Task | undefined {
+    const row = this.#get<TaskRow>(
+      `SELECT * FROM tasks
+      WHERE state != 'inactive' AND (retry_at IS NULL OR retry_at <= ?)
+      AND (next_check_at <= ? OR (needs_analysis = 1 AND (next_check_at IS NULL OR last_input IS NOT NULL)))
+      ORDER BY next_check_at, name LIMIT 1`,
       now,
-      retryAt,
-      id,
+      now,
     );
+    return row && readTask(row);
   }
 
-  cancelRun(id: string, now: number): void {
-    this.#running(id);
-    this.#finish(id, "cancelled", now);
+  /** 只持久化检查计划；调查结果由 settle/skip 统一落库。 */
+  schedule(task: Task, plan: CheckPlan, now: number): void {
+    this.assertCurrent(task.name, task.revision);
+    const current = this.getTask(task.name)!;
+    if (current.state !== "tracking") throw new Error("只有追踪中的任务可以安排定期检查");
+    const due = nextCheckAt(plan, now, minimumInterval(current.memo, current.comments));
+    this.#run(
+      "UPDATE tasks SET next_check_at = ?, schedule_reason = ?, needs_analysis = 0 WHERE name = ?",
+      due,
+      plan.reason.trim(),
+      task.name,
+    );
   }
 
   recordComments(task: Task, comments: Memo[], now: number): boolean {
     this.assertCurrent(task.name, task.revision);
-    const { author, robot } = this.#scope();
-    const previousMinimum = minimumInterval(task.memo, this.#comments(task.name));
     if (comments.some((comment) => comment.parent !== task.name))
       throw new Error("拒绝保存其他任务评论");
+    const author = comments.filter((comment) => comment.creator === task.memo.creator);
+    const stored: StoredComment[] = author.map((comment) => {
+      const known = task.comments.find((item) => item.name === comment.name);
+      const unchanged = known && known.content === comment.content;
+      return {
+        memo: comment,
+        bodyHash: unchanged
+          ? (task.commentBodyHashes[comment.name] ?? task.bodyHash)
+          : task.bodyHash,
+      };
+    });
+    const changed =
+      stored.length !== task.comments.length ||
+      stored.some(
+        ({ memo }) =>
+          !task.comments.some((item) => item.name === memo.name && item.content === memo.content),
+      );
+    const minimumChanged =
+      minimumInterval(task.memo, task.comments) !==
+      minimumInterval(
+        task.memo,
+        stored.map((item) => item.memo),
+      );
+    if (!changed && !minimumChanged) return false;
     return this.#tx(() => {
-      let changed = false;
-      for (const row of this.#all<{ name: string; memo: string }>(
-        "SELECT name, memo FROM comments WHERE task = ?",
-        task.name,
-      ))
-        if (
-          (JSON.parse(row.memo) as Memo).creator === author &&
-          !comments.some((comment) => comment.name === row.name)
-        ) {
-          this.#run("DELETE FROM comments WHERE name = ?", row.name);
-          changed = true;
-        }
-      for (const comment of comments) {
-        if (comment.creator !== author && comment.creator !== robot) continue;
-        const hash = createHash("sha256").update(comment.content).digest("hex");
-        if (
-          this.#get<{ hash: string }>("SELECT hash FROM comments WHERE name = ?", comment.name)
-            ?.hash === hash
-        ) {
-          this.#run(
-            "UPDATE comments SET memo = ? WHERE name = ?",
-            JSON.stringify(comment),
-            comment.name,
-          );
-          continue;
-        }
-        this.#run(
-          `INSERT INTO comments VALUES (?, ?, ?, ?, ?, NULL)
-          ON CONFLICT(name) DO UPDATE SET memo = excluded.memo, hash = excluded.hash,
-          body_hash = excluded.body_hash, processed_revision = NULL`,
-          comment.name,
-          task.name,
-          JSON.stringify(comment),
-          hash,
-          task.bodyHash,
-        );
-        if (comment.creator === author) changed = true;
-      }
-      const currentComments = this.#comments(task.name);
-      const minimumChanged = previousMinimum !== minimumInterval(task.memo, currentComments);
-      if (!changed && !minimumChanged) return false;
-      const sources = taskSources(task.memo, currentComments);
+      const sources = taskSources(
+        task.memo,
+        stored.map((item) => item.memo),
+      );
       this.#run(
-        `UPDATE tasks SET revision = revision + 1, needs_analysis = 1,
-        urls = ?, hostnames = ?, next_check_at = CASE
+        `UPDATE tasks SET comments = ?, revision = revision + 1, needs_analysis = 1,
+        urls = ?, hostnames = ?, failures = 0, retry_at = NULL, next_check_at = CASE
           WHEN state = 'tracking' AND ? THEN ?
-          WHEN EXISTS (SELECT 1 FROM task_inputs WHERE task = ?) THEN next_check_at
-          ELSE ? END WHERE name = ?`,
+          WHEN last_input IS NOT NULL THEN next_check_at
+          ELSE ? END
+        WHERE name = ?`,
+        JSON.stringify(stored),
         JSON.stringify(sources.urls),
         JSON.stringify(sources.hostnames),
         Number(minimumChanged),
         now,
-        task.name,
         now,
         task.name,
       );
@@ -532,58 +436,8 @@ export class Storage {
     });
   }
 
-  #comments(name: string): Memo[] {
-    return this.#all<{ memo: string }>("SELECT memo FROM comments WHERE task = ?", name).map(
-      (row) => JSON.parse(row.memo) as Memo,
-    );
-  }
-
-  ownComments(name: string): Memo[] {
-    return this.#comments(name).filter((memo) => memo.creator === this.#scope().robot);
-  }
-
-  forgetOwnComment(task: string, name: string): void {
-    this.#run(
-      `DELETE FROM comments WHERE task = ? AND name = ?
-      AND json_extract(memo, '$.creator') = ?`,
-      task,
-      name,
-      this.#scope().robot,
-    );
-  }
-
-  rememberOwnComment(task: string, memo: Memo): void {
-    const current = this.getTask(task);
-    if (!current || memo.parent !== task || memo.creator !== this.#scope().robot)
-      throw new Error("拒绝保存范围外机器人评论");
-    this.#run(
-      `INSERT INTO comments VALUES (?, ?, ?, ?, ?, NULL)
-      ON CONFLICT(name) DO UPDATE SET memo = excluded.memo`,
-      memo.name,
-      task,
-      JSON.stringify(memo),
-      createHash("sha256").update(memo.content).digest("hex"),
-      current.bodyHash,
-    );
-  }
-
   context(task: Task): InvestigationContext {
-    const previousInput = this.#get<{ input: string }>(
-      "SELECT input FROM task_inputs WHERE task = ?",
-      task.name,
-    );
-    const comments = this.#all<{
-      memo: string;
-      body_hash: string;
-      processed_revision: number | null;
-    }>(
-      "SELECT memo, body_hash, processed_revision FROM comments WHERE task = ? ORDER BY name",
-      task.name,
-    ).map((row) => ({
-      memo: JSON.parse(row.memo) as Memo,
-      processedRevision: row.processed_revision,
-      bodyHash: row.body_hash,
-    }));
+    const allowed = new Set(task.hostnames);
     return {
       memo: task.memo,
       revision: task.revision,
@@ -591,56 +445,38 @@ export class Storage {
       bodyHash: task.bodyHash,
       needsAnalysis: task.needsAnalysis,
       scheduledAt: task.nextCheckAt,
-      ...(previousInput && {
-        previousInput: JSON.parse(previousInput.input) as TaskInput,
+      ...(task.lastInput && { previousInput: task.lastInput.input }),
+      history: task.history,
+      knownSources: task.knownSources.filter((url) => {
+        try {
+          assertAllowedUrl(url, allowed);
+          return true;
+        } catch {
+          return false;
+        }
       }),
-      history: this.#all<{ result: string; started_at: number }>(
-        `SELECT observations.result, runs.started_at FROM observations JOIN runs ON runs.id = observations.run
-        WHERE runs.task = ? ORDER BY runs.started_at DESC, runs.id DESC LIMIT 5`,
-        task.name,
-      )
-        .reverse()
-        .map(historyEntry),
-      knownSources: [
-        ...new Set(
-          this.#all<{ data: string }>(
-            "SELECT data FROM snapshots JOIN runs ON runs.id = snapshots.run WHERE runs.task = ?",
-            task.name,
-          ).map((row) => (JSON.parse(row.data) as PageSnapshot).url),
-        ),
-      ],
-      comments: comments.map((row) => row.memo),
-      processedComments: Object.fromEntries(
-        comments.map((row) => [row.memo.name, row.processedRevision]),
-      ),
-      commentBodyHashes: Object.fromEntries(comments.map((row) => [row.memo.name, row.bodyHash])),
+      comments: task.comments,
+      commentBodyHashes: task.commentBodyHashes,
     };
   }
 
-  #saveInput(task: Task): void {
-    this.#run(
-      `INSERT INTO task_inputs VALUES (?, ?, ?, ?)
-      ON CONFLICT(task) DO UPDATE SET input = excluded.input,
-        revision = excluded.revision, state = excluded.state`,
-      task.name,
-      JSON.stringify(taskInput({ memo: task.memo, comments: this.#comments(task.name) })),
-      task.revision,
-      task.state,
-    );
-  }
-
-  skipRun(id: string, now: number, reply?: string): void {
-    const { task } = this.#currentRun(id);
-    const previous = this.#get<{ revision: number; state: TaskState }>(
-      "SELECT revision, state FROM task_inputs WHERE task = ?",
-      task.name,
-    );
-    if (!task.needsAnalysis || !previous) throw new Error("只有已处理任务的用户修订可以跳过抓取");
+  /** 应用用户的改动而不抓取：恢复原状态与计划，可选发送一条回复。 */
+  skip(task: Task, now: number, reply?: string): void {
+    this.assertCurrent(task.name, task.revision);
+    if (!task.needsAnalysis || !task.lastInput)
+      throw new Error("只有已处理任务的用户修订可以跳过抓取");
     if (reply !== undefined && !reply.trim()) throw new Error("回复内容不能为空");
+    const { revision, state } = task.lastInput;
     this.#tx(() => {
       this.#run(
-        "UPDATE tasks SET needs_analysis = 0, state = ? WHERE name = ?",
-        previous.state,
+        `UPDATE tasks SET state = ?, needs_analysis = 0, failures = 0, retry_at = NULL,
+        last_input = ? WHERE name = ?`,
+        state,
+        JSON.stringify({
+          input: taskInput({ memo: task.memo, comments: task.comments }),
+          revision: task.revision,
+          state,
+        }),
         task.name,
       );
       this.#run(
@@ -648,18 +484,10 @@ export class Storage {
         WHERE task = ? AND revision = ? AND state = 'cancelled'`,
         task.revision,
         task.name,
-        previous.revision,
+        revision,
       );
-      if (reply !== undefined) {
+      if (reply !== undefined)
         this.#enqueue(task, "comment", `${task.name}:reply:${task.revision}`, reply.trim(), now);
-      }
-      this.#run(
-        "UPDATE comments SET processed_revision = ? WHERE task = ?",
-        task.revision,
-        task.name,
-      );
-      this.#saveInput(this.getTask(task.name)!);
-      this.#finish(id, "finished", now);
     });
   }
 
@@ -685,52 +513,70 @@ export class Storage {
     );
   }
 
-  saveSnapshots(id: string, snapshots: PageSnapshot[]): void {
-    this.#running(id);
+  saveSnapshots(task: Task, snapshots: PageSnapshot[]): void {
     const insert = this.#db.prepare("INSERT OR IGNORE INTO snapshots VALUES (?, ?, ?)");
-    for (const snapshot of snapshots) insert.run(snapshot.id, id, JSON.stringify(snapshot));
+    for (const snapshot of snapshots) insert.run(snapshot.id, task.name, JSON.stringify(snapshot));
   }
 
-  completeRun(
-    id: string,
+  settle(
+    task: Task,
     result: TrackingResult,
     snapshots: PageSnapshot[],
     now: number,
     options: { reviewed?: boolean; reopened?: boolean } = {},
   ): void {
-    const { task } = this.#currentRun(id);
-    const context = this.context(task);
+    this.assertCurrent(task.name, task.revision);
     validateResult(result, snapshots);
     const due = result.nextCheck
-      ? nextCheckAt(result.nextCheck, now, minimumInterval(task.memo, context.comments))
+      ? nextCheckAt(result.nextCheck, now, minimumInterval(task.memo, task.comments))
       : null;
-    const isInitial = !context.previousInput;
+    const state: TaskState =
+      result.observation === "needs_input"
+        ? "awaiting"
+        : result.observation === "satisfied"
+          ? "completed"
+          : "tracking";
     const cycle = task.state === "completed" && options.reopened ? task.cycle + 1 : task.cycle;
+    const isInitial = !task.lastInput;
+    const history = [
+      ...task.history,
+      {
+        checkedAt: new Date(now).toISOString(),
+        observation: result.observation,
+        notes: result.notes.trim() || result.summary,
+      },
+    ].slice(-5);
+    const knownSources = [...new Set([...task.knownSources, ...snapshots.map((s) => s.url)])];
+    const lastInput: LastInput = {
+      input: taskInput({ memo: task.memo, comments: task.comments }),
+      revision: task.revision,
+      state,
+    };
+    const processed = new Set(
+      (task.lastInput?.input.authorComments ?? []).map(
+        (item) => `${item.uid}\u0000${item.content}`,
+      ),
+    );
+    const userComments = task.comments.filter(
+      (comment) => !processed.has(`${comment.name}\u0000${comment.content}`),
+    );
     this.#tx(() => {
-      this.saveSnapshots(id, snapshots);
-      this.#run("INSERT INTO observations VALUES (?, ?)", id, JSON.stringify(result));
-      const state: TaskState =
-        result.observation === "needs_input"
-          ? "awaiting"
-          : result.observation === "satisfied"
-            ? "completed"
-            : "tracking";
+      this.saveSnapshots(task, snapshots);
       this.#run(
-        "UPDATE tasks SET state = ?, cycle = ?, needs_analysis = 0, next_check_at = ?, schedule_reason = ? WHERE name = ?",
+        `UPDATE tasks SET state = ?, cycle = ?, needs_analysis = 0, next_check_at = ?,
+        schedule_reason = ?, history = ?, known_sources = ?, failures = 0, retry_at = NULL,
+        last_input = ? WHERE name = ?`,
         state,
         cycle,
         state === "tracking" ? due : null,
         result.nextCheck?.reason ?? result.question ?? "目标已完成",
+        JSON.stringify(history),
+        JSON.stringify(knownSources),
+        JSON.stringify(lastInput),
         task.name,
       );
-      this.#saveInput(this.getTask(task.name)!);
       const references = formatEvidence(result.evidence, snapshots);
       const description = `${result.summary}${references ? `\n\n${references}` : ""}`;
-      const ownNames = new Set(this.ownComments(task.name).map((memo) => memo.name));
-      const userComments = this.#all<{ name: string; hash: string }>(
-        "SELECT name, hash FROM comments WHERE task = ? AND processed_revision IS NULL ORDER BY name",
-        task.name,
-      ).filter((row) => !ownNames.has(row.name));
       if (result.observation === "satisfied") {
         const eventId = `${task.name}:${cycle}:satisfied`;
         this.#enqueue(
@@ -744,10 +590,7 @@ export class Storage {
           task,
           "gotify",
           `${eventId}:gotify`,
-          JSON.stringify({
-            title: result.notification!.title,
-            body: description,
-          }),
+          JSON.stringify({ title: result.notification!.title, body: description }),
           now,
         );
       } else if (result.observation === "needs_input") {
@@ -769,54 +612,42 @@ export class Storage {
         this.#enqueue(
           task,
           "comment",
-          `${task.name}:progress:${userComments.length ? JSON.stringify(userComments) : `${cycle}:${id}`}`,
+          `${task.name}:progress:${
+            userComments.length
+              ? JSON.stringify(userComments.map((comment) => comment.name))
+              : `${cycle}:${task.revision}`
+          }`,
           `${result.summary}${plan}`,
           now,
         );
       }
-      const failed = this.#get<{ state: string }>(
-        `SELECT state FROM runs WHERE task = ? AND id != ? ORDER BY started_at DESC, rowid DESC LIMIT 1`,
-        task.name,
-        id,
-      );
-      if (failed?.state === "failed" && this.failureCount(task.name) >= 3)
+      if (task.failures >= 3)
         this.#enqueue(
           task,
           "comment",
-          `${task.name}:recovered:${id}`,
+          `${task.name}:recovered:${task.revision}`,
           "检查已恢复，当前结论和计划已保存。",
           now,
         );
-      this.#run(
-        "UPDATE comments SET processed_revision = ? WHERE task = ?",
-        task.revision,
-        task.name,
-      );
-      this.#finish(id, "finished", now);
     });
   }
 
-  failureCount(name: string): number {
-    const rows = this.#all<{ state: RunState }>(
-      `SELECT state FROM runs WHERE task = ? AND revision = (SELECT revision FROM tasks WHERE name = ?) ORDER BY started_at DESC, rowid DESC`,
-      name,
+  /** 记录一次失败并安排退避重试，连续失败达到三次时留一条评论。 */
+  markFailure(name: string, now: number): void {
+    const task = this.getTask(name);
+    if (!task || task.state === "inactive") return;
+    const failures = task.failures + 1;
+    this.#run(
+      "UPDATE tasks SET failures = ?, retry_at = ? WHERE name = ?",
+      failures,
+      now + retryDelay(failures - 1),
       name,
     );
-    let count = 0;
-    for (const row of rows) {
-      if (row.state === "finished") break;
-      if (row.state === "failed") count++;
-    }
-    return count;
-  }
-
-  noteFailure(task: Task, now: number): void {
-    this.assertCurrent(task.name, task.revision);
-    if (this.failureCount(task.name) >= 3)
+    if (failures >= 3)
       this.#enqueue(
         task,
         "comment",
-        `${task.name}:failure:${task.revision}`,
+        `${name}:failure:${task.revision}`,
         "连续检查失败，暂时无法确认目标状态；会按退避计划重试，不代表目标尚未发生。",
         now,
       );
@@ -855,8 +686,8 @@ export class Storage {
 
   assertCurrent(name: string, revision: number): Task {
     const task = this.getTask(name);
-    if (!task || !task.verified || task.state === "inactive" || task.revision !== revision)
-      throw new Error("任务授权未确认、已撤销或修订已失效");
+    if (!task || task.state === "inactive" || task.revision !== revision)
+      throw new Error("任务已撤销或修订已失效");
     return task;
   }
 }

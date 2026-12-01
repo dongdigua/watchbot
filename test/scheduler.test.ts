@@ -115,22 +115,23 @@ test("最小间隔取最新正文或作者评论中的最后一个有效设置�
   assert.equal(nextCheckAt({ interval: "13h", reason: "正常" }, now, "1d"), now + DAY_MS);
 });
 
+const waiting = {
+  observation: "uncertain" as const,
+  changed: false,
+  summary: "尚未发售",
+  notes: "暂无消息",
+  notification: null,
+  question: null,
+  nextCheck: { interval: "1m", reason: "及时检查" },
+  evidence: [],
+};
+
 test("正文和评论设置变化触发重新规划，持久化使用当前下限，删除后恢复默认", (t) => {
   const storage = database();
   t.after(() => storage.close());
   const body = { ...memo, content: `${memo.content} min_interval(10m)` };
   storage.applySnapshot([body], now);
-  const result = {
-    observation: "uncertain" as const,
-    changed: true,
-    summary: "尚未发售",
-    notes: "暂无消息",
-    notification: null,
-    question: null,
-    nextCheck: { interval: "1m", reason: "及时检查" },
-    evidence: [],
-  };
-  storage.completeRun(storage.claimDue(now)!.id, result, [], now);
+  storage.settle(storage.claimDue(now)!, waiting, [], now);
   assert.equal(storage.getTask(memo.name)?.nextCheckAt, now + 600_000);
   const comment = {
     ...memo,
@@ -141,14 +142,13 @@ test("正文和评论设置变化触发重新规划，持久化使用当前下�
   };
   storage.recordComments(storage.getTask(memo.name)!, [comment], now + 1);
   assert.equal(storage.getTask(memo.name)?.nextCheckAt, now + 1);
-  storage.completeRun(storage.claimDue(now + 1)!.id, result, [], now + 1);
+  storage.settle(storage.claimDue(now + 1)!, waiting, [], now + 1);
   assert.equal(storage.getTask(memo.name)?.nextCheckAt, now + 1 + 120_000);
   storage.recordComments(storage.getTask(memo.name)!, [], now + 2);
-  storage.completeRun(storage.claimDue(now + 2)!.id, result, [], now + 2);
+  storage.settle(storage.claimDue(now + 2)!, waiting, [], now + 2);
   assert.equal(storage.getTask(memo.name)?.nextCheckAt, now + 2 + 600_000);
   storage.observe(memo, now + 3);
-  assert.equal(storage.getTask(memo.name)?.nextCheckAt, now + 3);
-  storage.completeRun(storage.claimDue(now + 3)!.id, result, [], now + 3);
+  storage.settle(storage.claimDue(now + 3)!, waiting, [], now + 3);
   assert.equal(storage.getTask(memo.name)?.nextCheckAt, now + 3 + DAY_MS / 2);
 });
 
@@ -170,11 +170,11 @@ test("正文或评论仅更新时间变化时，也会按最新设置重新规�
   const plan = { interval: "1s", reason: "调试" };
   storage.applySnapshot([body], now);
   storage.recordComments(storage.getTask(memo.name)!, [comment], now);
-  storage.scheduleRun(storage.claimDue(now)!.id, plan, now);
+  storage.schedule(storage.claimDue(now)!, plan, now);
   assert.equal(storage.getTask(memo.name)?.nextCheckAt, now + 120_000);
   assert.ok(storage.observe({ ...body, updateTime: "2028-01-31T03:00:00Z" }, now + 1));
   assert.equal(storage.getTask(memo.name)?.nextCheckAt, now + 1);
-  storage.scheduleRun(storage.claimDue(now + 1)!.id, plan, now + 1);
+  storage.schedule(storage.claimDue(now + 1)!, plan, now + 1);
   assert.equal(storage.getTask(memo.name)?.nextCheckAt, now + 1 + 600_000);
   assert.ok(
     storage.recordComments(
@@ -183,11 +183,11 @@ test("正文或评论仅更新时间变化时，也会按最新设置重新规�
       now + 2,
     ),
   );
-  storage.scheduleRun(storage.claimDue(now + 2)!.id, plan, now + 2);
+  storage.schedule(storage.claimDue(now + 2)!, plan, now + 2);
   assert.equal(storage.getTask(memo.name)?.nextCheckAt, now + 2 + 120_000);
 });
 
-test("重启按各任务的正文和评论恢复最小间隔，保留用户的短周期", (t) => {
+test("重启保留各任务的最小间隔与已保存计划，不重放错过的周期", (t) => {
   const directory = mkdtempSync(join(tmpdir(), "rml-minimum-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const path = join(directory, "tracker.sqlite");
@@ -203,18 +203,22 @@ test("重启按各任务的正文和评论恢复最小间隔，保留用户的�
     updateTime: "2028-01-31T02:00:00Z",
   };
   first.recordComments(first.getTask(memo.name)!, [comment], now);
-  first.scheduleRun(first.claimDue(now)!.id, { interval: "1s", reason: "调试" }, now);
+  first.schedule(first.claimDue(now)!, { interval: "1s", reason: "调试" }, now);
+  assert.equal(first.getTask(memo.name)?.nextCheckAt, now + 120_000);
   first.close();
+
   const restored = new Storage(path);
   t.after(() => restored.close());
   restored.bindScope(scope);
   assert.equal(restored.getTask(memo.name)?.nextCheckAt, now + 120_000);
-  restored.applySnapshot([body], now + 1);
   assert.equal(restored.claimDue(now + 119_999), undefined);
-  assert.ok(restored.claimDue(now + 120_000));
+  const due = restored.claimDue(now + 120_000)!;
+  assert.equal(due.name, memo.name);
+  restored.schedule(due, { interval: "7d", reason: "按当前信息重新计划" }, now + 120_000);
+  assert.equal(restored.getTask(memo.name)?.nextCheckAt, now + 120_000 + 7 * DAY_MS);
 });
 
-test("原子领取最早到期任务且全局低并发；待补充任务先完成一次澄清", (t) => {
+test("按到期时间依次领取任务；缺来源任务只完成一次澄清", (t) => {
   const storage = database();
   t.after(() => storage.close());
   storage.applySnapshot(
@@ -226,9 +230,9 @@ test("原子领取最早到期任务且全局低并发；待补充任务先完�
     now,
   );
   const clarification = storage.claimDue(now - 1)!;
-  assert.equal(clarification.task, "memos/no-source");
-  storage.completeRun(
-    clarification.id,
+  assert.equal(clarification.name, "memos/no-source");
+  storage.settle(
+    clarification,
     {
       observation: "needs_input",
       changed: true,
@@ -242,103 +246,90 @@ test("原子领取最早到期任务且全局低并发；待补充任务先完�
     [],
     now - 1,
   );
+  assert.equal(storage.getTask("memos/no-source")?.state, "awaiting");
   assert.equal(storage.claimDue(now - 1), undefined);
   const first = storage.claimDue(now)!;
-  assert.equal(first.task, memo.name);
-  assert.equal(storage.claimDue(now), undefined);
-  storage.scheduleRun(first.id, { interval: "5d", reason: "等候官方后续信息" }, now);
+  assert.equal(first.name, memo.name);
+  storage.settle(first, { ...waiting, nextCheck: { interval: "5d", reason: "等候官方" } }, [], now);
   assert.equal(storage.getTask(memo.name)?.nextCheckAt, now + 5 * DAY_MS);
-  assert.equal(storage.getRun(first.id)?.state, "finished");
   const second = storage.claimDue(now)!;
-  assert.equal(second.task, "memos/second");
-  storage.scheduleRun(second.id, { interval: "20d", reason: "还需等待" }, now);
+  assert.equal(second.name, "memos/second");
+  storage.schedule(second, { interval: "20d", reason: "还需等待" }, now);
   assert.equal(storage.claimDue(now + DAY_MS), undefined);
-  assert.equal(storage.claimDue(now + 5 * DAY_MS)?.task, memo.name);
+  assert.equal(storage.claimDue(now + 5 * DAY_MS)?.name, memo.name);
 });
 
-test("模型计划及原因持久化；无效计划不能结束运行或覆盖原计划", (t) => {
+test("模型计划及原因持久化；无效计划不覆盖原计划，已安排的任务不再重复领取", (t) => {
   const storage = database();
   t.after(() => storage.close());
   storage.applySnapshot([memo], now);
-  const run = storage.claimDue(now)!;
+  const task = storage.claimDue(now)!;
   assert.throws(
-    () => storage.scheduleRun(run.id, { interval: "无效", reason: "计划" }, now),
+    () => storage.schedule(task, { interval: "无效", reason: "计划" }, now),
     /有效间隔/,
   );
-  assert.equal(storage.getRun(run.id)?.state, "running");
   assert.equal(storage.getTask(memo.name)?.nextCheckAt, now);
-  storage.scheduleRun(run.id, { interval: "999d", reason: "  等待正式销售  " }, now);
+  storage.schedule(task, { interval: "999d", reason: "  等待正式销售  " }, now);
   assert.equal(storage.getTask(memo.name)?.nextCheckAt, now + 30 * DAY_MS);
   assert.equal(storage.getTask(memo.name)?.scheduleReason, "等待正式销售");
-  assert.throws(
-    () => storage.scheduleRun(run.id, { interval: "2d", reason: "重复提交" }, now),
-    /已结束/,
-  );
+  assert.equal(storage.claimDue(now + 29 * DAY_MS), undefined);
 });
 
-test("旧修订和未知授权不能提交新计划；失败与取消分别记录且不覆盖生命周期", (t) => {
+test("旧修订不能提交新计划；无效任务或已完成任务不能安排定期检查", (t) => {
   const storage = database();
   t.after(() => storage.close());
   storage.applySnapshot([memo], now);
   const stale = storage.claimDue(now)!;
   storage.observe({ ...memo, content: "#track https://new.example/" }, now + 1);
   assert.throws(
-    () => storage.scheduleRun(stale.id, { interval: "3d", reason: "旧计划" }, now + 1),
+    () => storage.schedule(stale, { interval: "3d", reason: "旧计划" }, now + 1),
     /修订已失效/,
   );
-  storage.cancelRun(stale.id, now + 1);
-  assert.equal(storage.getRun(stale.id)?.state, "cancelled");
-  const run = storage.claimDue(now + 1)!;
-  storage.suspend(memo.name);
-  assert.throws(
-    () => storage.scheduleRun(run.id, { interval: "3d", reason: "旧授权" }, now + 2),
-    /授权未确认/,
+  const current = storage.claimDue(now + 1)!;
+  assert.equal(current.revision, stale.revision + 1);
+  storage.settle(
+    current,
+    {
+      observation: "satisfied",
+      changed: true,
+      summary: "已发售",
+      notes: "商品页可购买",
+      notification: { title: "开售" },
+      question: null,
+      nextCheck: null,
+      evidence: [{ snapshotId: "s1", quote: "购买" }],
+    },
+    [{ id: "s1", url: "https://new.example/", httpStatus: 200, fetchedAt: now, text: "购买" }],
+    now + 1,
   );
-  storage.cancelRun(run.id, now + 2);
-  assert.equal(storage.claimDue(now + 2), undefined);
+  assert.equal(storage.getTask(memo.name)?.state, "completed");
+  assert.throws(
+    () =>
+      storage.schedule(storage.getTask(memo.name)!, { interval: "1d", reason: "再查" }, now + 2),
+    /只有追踪中的任务/,
+  );
+  assert.throws(() => storage.assertCurrent("memos/missing", 1), /修订已失效/);
 });
 
-test("故障重试时间独立于模型业务周期，失败不冒充有效观察或重新排业务计划", (t) => {
+test("故障退避独立于模型业务周期，失败不冒充有效观察或重排业务计划", (t) => {
   const storage = database();
   t.after(() => storage.close());
   storage.applySnapshot([memo], now);
-  const first = storage.claimDue(now)!;
-  storage.failRun(first.id, "network", now, now + 60000);
-  assert.equal(storage.getRun(first.id)?.errorCode, "network");
+  storage.markFailure(memo.name, now);
   assert.equal(storage.getTask(memo.name)?.state, "tracking");
   assert.equal(storage.getTask(memo.name)?.nextCheckAt, now);
-  assert.equal(storage.claimDue(now + 59999), undefined);
-  const retry = storage.claimDue(now + 60000)!;
-  assert.ok(retry && retry.id !== first.id);
-  storage.scheduleRun(retry.id, { interval: "12d", reason: "有效结果后重新安排" }, now + 60000);
-  assert.equal(storage.getTask(memo.name)?.nextCheckAt, now + 60000 + 12 * DAY_MS);
-});
-
-test("重启恢复中断工作；已保存模型计划不丢失，也不重放每个错过周期", (t) => {
-  const directory = mkdtempSync(join(tmpdir(), "rml-scheduler-"));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const path = join(directory, "tracker.sqlite");
-  const first = new Storage(path);
-  first.bindScope(scope);
-  first.applySnapshot([memo], now);
-  const planned = first.claimDue(now)!;
-  first.scheduleRun(planned.id, { interval: "3d", reason: "三天后检查" }, now);
-  const interrupted = first.claimDue(now + 3 * DAY_MS)!;
-  first.close();
-
-  const restored = new Storage(path);
-  t.after(() => restored.close());
-  restored.bindScope(scope);
-  assert.equal(restored.getRun(interrupted.id)?.state, "interrupted");
-  assert.equal(restored.claimDue(now + 100 * DAY_MS), undefined);
-  restored.applySnapshot([memo], now + 100 * DAY_MS);
-  assert.equal(restored.getTask(memo.name)?.scheduleReason, "三天后检查");
-  const recovered = restored.claimDue(now + 100 * DAY_MS)!;
-  restored.scheduleRun(
-    recovered.id,
-    { interval: "7d", reason: "按当前信息重新计划" },
-    now + 100 * DAY_MS,
+  assert.equal(storage.getTask(memo.name)?.failures, 1);
+  assert.equal(storage.claimDue(now + 59_999), undefined);
+  const retry = storage.claimDue(now + 60_000)!;
+  assert.equal(retry.name, memo.name);
+  storage.schedule(retry, { interval: "12d", reason: "有效结果后重新安排" }, now + 60_000);
+  assert.equal(storage.getTask(memo.name)?.nextCheckAt, now + 60_000 + 12 * DAY_MS);
+  storage.markFailure(memo.name, now + 60_000);
+  storage.markFailure(memo.name, now + 120_000);
+  assert.equal(storage.getTask(memo.name)?.failures, 3);
+  assert.ok(
+    storage
+      .dueDeliveries(now + 120_000)
+      .some((delivery) => delivery.content.includes("连续检查失败")),
   );
-  assert.equal(restored.claimDue(now + 100 * DAY_MS), undefined);
-  assert.equal(restored.getTask(memo.name)?.nextCheckAt, now + 107 * DAY_MS);
 });

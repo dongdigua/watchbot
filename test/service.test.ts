@@ -75,15 +75,15 @@ test("首次任务没有比较基线，不能跳过调查", (t) => {
   const task = storage.getTask(memo.name)!;
   assert.equal(storage.context(task).previousInput, undefined);
   const run = storage.claimDue(1000)!;
-  assert.throws(() => storage.skipRun(run.id, 1000), /已处理任务/);
-  storage.completeRun(run.id, waiting, [page], 1000);
+  assert.throws(() => storage.skip(run, 1000), /已处理任务/);
+  storage.settle(run, waiting, [page], 1000);
   assert.equal(storage.context(storage.getTask(memo.name)!).previousInput?.body, memo.content);
 });
 
 test("无关改动沿用原定时刻，不产生观察或新评论，已有交付不会丢失", (t) => {
   const storage = database();
   t.after(() => storage.close());
-  storage.completeRun(storage.claimDue(1000)!.id, waiting, [page], 1000);
+  storage.settle(storage.claimDue(1000)!, waiting, [page], 1000);
   const original = storage.getTask(memo.name)!;
   const pending = storage.dueDeliveries(1000);
   const history = storage.context(original).history;
@@ -97,7 +97,7 @@ test("无关改动沿用原定时刻，不产生观察或新评论，已有交�
     authorComments: [],
   });
   assert.equal(storage.dueDeliveries(2000).length, 0);
-  storage.skipRun(storage.claimDue(2000)!.id, 2000);
+  storage.skip(storage.claimDue(2000)!, 2000);
   task = storage.getTask(memo.name)!;
   assert.equal(task.needsAnalysis, false);
   assert.equal(task.nextCheckAt, original.nextCheckAt);
@@ -115,10 +115,9 @@ test("无关改动沿用原定时刻，不产生观察或新评论，已有交�
     content: "感谢",
   };
   storage.recordComments(task, [comment], 3000);
-  storage.skipRun(storage.claimDue(3000)!.id, 3000);
+  storage.skip(storage.claimDue(3000)!, 3000);
   task = storage.getTask(memo.name)!;
   assert.equal(task.nextCheckAt, original.nextCheckAt);
-  assert.equal(storage.context(task).processedComments?.[comment.name], task.revision);
   assert.deepEqual(storage.context(task).previousInput?.authorComments, [
     {
       uid: comment.name,
@@ -133,13 +132,13 @@ test("无关改动沿用原定时刻，不产生观察或新评论，已有交�
     storage.context(storage.getTask(memo.name)!).previousInput?.authorComments[0].content,
     comment.content,
   );
-  storage.skipRun(storage.claimDue(4000)!.id, 4000);
+  storage.skip(storage.claimDue(4000)!, 4000);
   storage.recordComments(storage.getTask(memo.name)!, [], 5000);
   assert.equal(
     storage.context(storage.getTask(memo.name)!).previousInput?.authorComments[0].content,
     changedComment.content,
   );
-  storage.skipRun(storage.claimDue(5000)!.id, 5000);
+  storage.skip(storage.claimDue(5000)!, 5000);
   assert.deepEqual(storage.context(storage.getTask(memo.name)!).previousInput?.authorComments, []);
   assert.equal(storage.claimDue(original.nextCheckAt! - 1), undefined);
   assert.ok(storage.claimDue(original.nextCheckAt!));
@@ -157,20 +156,19 @@ test("无关改动保持已完成或待补充状态，旧修订不能跳过，�
   ]) {
     const storage = database();
     t.after(() => storage.close());
-    storage.completeRun(storage.claimDue(1000)!.id, result, [page], 1000);
+    storage.settle(storage.claimDue(1000)!, result, [page], 1000);
     const original = storage.getTask(memo.name)!;
     storage.observe({ ...memo, content: `${memo.content} 谢谢` }, 2000);
     const stale = storage.claimDue(2000)!;
     const edited = { ...memo, content: `${memo.content} 多谢` };
     storage.observe(edited, 3000);
-    assert.throws(() => storage.skipRun(stale.id, 3000), /修订已失效/);
-    storage.cancelRun(stale.id, 3000);
-    storage.skipRun(storage.claimDue(3000)!.id, 3000);
+    assert.throws(() => storage.skip(stale, 3000), /修订已失效/);
+    storage.skip(storage.claimDue(3000)!, 3000);
     assert.equal(storage.getTask(memo.name)?.state, original.state);
     assert.equal(storage.getTask(memo.name)?.nextCheckAt, null);
     assert.equal(storage.claimDue(100 * DAY_MS), undefined);
     storage.observe({ ...memo, content: `${memo.content} 改为等二代` }, 4000);
-    storage.completeRun(storage.claimDue(4000)!.id, waiting, [page], 4000, {
+    storage.settle(storage.claimDue(4000)!, waiting, [page], 4000, {
       reviewed: true,
       reopened: original.state === "completed",
     });
@@ -186,11 +184,11 @@ test("无关改动的比较基线与原计划跨重启保存，跳过不会推�
   const first = new Storage(path);
   first.bindScope(scope);
   first.applySnapshot([memo], 1000);
-  first.completeRun(first.claimDue(1000)!.id, waiting, [page], 1000);
+  first.settle(first.claimDue(1000)!, waiting, [page], 1000);
   const due = first.getTask(memo.name)!.nextCheckAt!;
   const edited = { ...memo, content: `${memo.content} 谢谢` };
   first.observe(edited, due - 1000);
-  first.skipRun(first.claimDue(due - 1000)!.id, due - 1000);
+  first.skip(first.claimDue(due - 1000)!, due - 1000);
   first.close();
   const restored = new Storage(path);
   t.after(() => restored.close());
@@ -207,10 +205,9 @@ test("有效观察、证据、完成和双路发送原子保存；无变化不�
   const storage = database();
   t.after(() => storage.close());
   const run = storage.claimDue(1000)!;
-  assert.throws(() => storage.completeRun(run.id, confirmed, [], 1000), /证据/);
-  assert.equal(storage.getRun(run.id)?.state, "running");
+  assert.throws(() => storage.settle(run, confirmed, [], 1000), /证据/);
   assert.equal(storage.dueDeliveries(1000).length, 0);
-  storage.completeRun(run.id, waiting, [page], 1000);
+  storage.settle(run, waiting, [page], 1000);
   assert.equal(storage.getTask(memo.name)?.nextCheckAt, 1000 + 2 * DAY_MS);
   assert.equal(storage.getTask(memo.name)?.needsAnalysis, false);
   const acknowledgement = storage.dueDeliveries(1000);
@@ -223,8 +220,8 @@ test("有效观察、证据、完成和双路发送原子保存；无变化不�
   assert.ok(!acknowledgement[0].content.includes("等待官方更新"), "常规进展评论不附调度理由");
   storage.finishDelivery(acknowledgement[0].id, "memos/comment");
   const next = storage.claimDue(1000 + 2 * DAY_MS)!;
-  storage.completeRun(
-    next.id,
+  storage.settle(
+    next,
     {
       ...waiting,
       changed: false,
@@ -241,8 +238,8 @@ test("有效观察、证据、完成和双路发送原子保存；无变化不�
     id: "final",
     text: "2026\\-11\\-30 正式发售，现可购买",
   };
-  storage.completeRun(
-    final.id,
+  storage.settle(
+    final,
     {
       ...confirmed,
       evidence: [
@@ -279,8 +276,8 @@ test("历史上下文仅保留最近 5 条精简备忘，兼容旧库缺少 note
   storage.applySnapshot([memo], 1000);
   for (let index = 0; index < 6; index++) {
     const at = 1000 + index * 2 * DAY_MS;
-    storage.completeRun(
-      storage.claimDue(at)!.id,
+    storage.settle(
+      storage.claimDue(at)!,
       {
         ...waiting,
         changed: false,
@@ -305,13 +302,13 @@ test("历史上下文仅保留最近 5 条精简备忘，兼容旧库缺少 note
 test("完成后的措辞更新或追问不重复通知；reopen 递增 cycle 可通知新事件", (t) => {
   const storage = database();
   t.after(() => storage.close());
-  storage.completeRun(storage.claimDue(1000)!.id, confirmed, [page], 1000);
+  storage.settle(storage.claimDue(1000)!, confirmed, [page], 1000);
   for (const delivery of storage.dueDeliveries(1000)) storage.finishDelivery(delivery.id, "remote");
   storage.observe({ ...memo, content: `${memo.content} 谢谢` }, 2000);
   const revised = storage.claimDue(2000)!;
   assert.ok(revised);
-  storage.completeRun(
-    revised.id,
+  storage.settle(
+    revised,
     {
       ...confirmed,
       evidence: [{ snapshotId: "second", quote: "现可购买" }],
@@ -322,7 +319,7 @@ test("完成后的措辞更新或追问不重复通知；reopen 递增 cycle 可
   assert.equal(storage.dueDeliveries(2000).length, 0);
   const question = { ...memo, name: "memos/ask", parent: memo.name, content: "在哪看到的？" };
   storage.recordComments(storage.getTask(memo.name)!, [question], 2500);
-  storage.skipRun(storage.claimDue(2500)!.id, 2500, "在官网商品页看到的。");
+  storage.skip(storage.claimDue(2500)!, 2500, "在官网商品页看到的。");
   assert.equal(storage.getTask(memo.name)?.state, "completed");
   assert.equal(storage.getTask(memo.name)?.cycle, 1);
   const replyDeliveries = storage.dueDeliveries(2500);
@@ -332,8 +329,8 @@ test("完成后的措辞更新或追问不重复通知；reopen 递增 cycle 可
   );
   storage.finishDelivery(replyDeliveries[0].id, "remote-reply");
   storage.observe({ ...memo, content: `${memo.content} 这次等新品二代` }, 3000);
-  storage.completeRun(
-    storage.claimDue(3000)!.id,
+  storage.settle(
+    storage.claimDue(3000)!,
     {
       ...confirmed,
       evidence: [{ snapshotId: "third", quote: "现可购买" }],
@@ -352,7 +349,7 @@ test("完成后的措辞更新或追问不重复通知；reopen 递增 cycle 可
 test("正文修订撤销未发送交付与旧运行；可见性变化只同步受众不丢交付", (t) => {
   const storage = database();
   t.after(() => storage.close());
-  storage.completeRun(storage.claimDue(1000)!.id, waiting, [page], 1000);
+  storage.settle(storage.claimDue(1000)!, waiting, [page], 1000);
   const run = storage.claimDue(1000 + 2 * DAY_MS)!;
   // 仅可见性变化：修订不变，待发送评论保留。
   storage.observe({ ...memo, visibility: "PUBLIC" }, 3000);
@@ -362,13 +359,13 @@ test("正文修订撤销未发送交付与旧运行；可见性变化只同步�
   // 正文修订：撤销旧运行与待发送交付。
   storage.observe({ ...memo, content: `${memo.content} 修订` }, 4000);
   assert.equal(storage.dueDeliveries(4000).length, 0);
-  assert.throws(() => storage.completeRun(run.id, confirmed, [page], 4000), /修订已失效/);
+  assert.throws(() => storage.settle(run, confirmed, [page], 4000), /修订已失效/);
 });
 
 test("已完成任务仅可见性变化不丢失待发送 Gotify", (t) => {
   const storage = database();
   t.after(() => storage.close());
-  storage.completeRun(storage.claimDue(1000)!.id, confirmed, [page], 1000);
+  storage.settle(storage.claimDue(1000)!, confirmed, [page], 1000);
   assert.equal(storage.getTask(memo.name)?.state, "completed");
   const before = storage.dueDeliveries(1000).filter((delivery) => delivery.channel === "gotify");
   assert.equal(before.length, 1);
@@ -391,7 +388,7 @@ test("缺来源会被领取并进入待补充；作者留言按 UID、内容去�
     nextCheck: null,
     evidence: [],
   };
-  storage.completeRun(run.id, needsInput, [], 1000);
+  storage.settle(run, needsInput, [], 1000);
   assert.equal(storage.getTask(memo.name)?.state, "awaiting");
   assert.deepEqual(
     storage.dueDeliveries(1000).map((delivery) => delivery.channel),
@@ -460,9 +457,8 @@ test("作者评论可独立补充来源；重读保留授权，编辑和删除�
   );
   task = storage.getTask(memo.name)!;
   assert.deepEqual(task.hostnames, ["replacement.example"]);
-  assert.throws(() => storage.completeRun(oldRun.id, waiting, [page], 3000));
-  storage.cancelRun(oldRun.id, 3000);
-  storage.completeRun(storage.claimDue(3000)!.id, { ...waiting, evidence: [] }, [], 3000);
+  assert.throws(() => storage.settle(oldRun, waiting, [page], 3000), /修订已失效/);
+  storage.settle(storage.claimDue(3000)!, { ...waiting, evidence: [] }, [], 3000);
   assert.ok(storage.dueDeliveries(3000).length);
   storage.recordComments(storage.getTask(memo.name)!, [], 4000);
   task = storage.getTask(memo.name)!;
@@ -476,7 +472,7 @@ test("作者评论可独立补充来源；重读保留授权，编辑和删除�
 test("作者评论可为已完成任务重新开启追踪，处理后递增 cycle 且不重放评论", (t) => {
   const storage = database();
   t.after(() => storage.close());
-  storage.completeRun(storage.claimDue(1000)!.id, confirmed, [page], 1000);
+  storage.settle(storage.claimDue(1000)!, confirmed, [page], 1000);
   const comment = {
     ...memo,
     name: "memos/new-goal",
@@ -488,7 +484,7 @@ test("作者评论可为已完成任务重新开启追踪，处理后递增 cycl
   assert.equal(task.memo.content, memo.content);
   assert.equal(storage.context(task).needsAnalysis, true);
   assert.equal(storage.dueDeliveries(2000).length, 0);
-  storage.completeRun(storage.claimDue(2000)!.id, { ...waiting, evidence: [] }, [], 2000, {
+  storage.settle(storage.claimDue(2000)!, { ...waiting, evidence: [] }, [], 2000, {
     reviewed: true,
     reopened: true,
   });
@@ -496,7 +492,6 @@ test("作者评论可为已完成任务重新开启追踪，处理后递增 cycl
   assert.equal(task.state, "tracking");
   assert.equal(task.cycle, 2);
   assert.equal(storage.context(task).needsAnalysis, false);
-  assert.equal(storage.context(task).processedComments?.[comment.name], task.revision);
   assert.equal(storage.recordComments(task, [comment], 3000), false);
   assert.equal(storage.observe(memo, 3000), false);
   assert.deepEqual(storage.getTask(memo.name)!.hostnames, ["example.com", "second.example"]);
@@ -505,7 +500,7 @@ test("作者评论可为已完成任务重新开启追踪，处理后递增 cycl
 test("评论失败不阻塞 Gotify，重试不重新调查；标题来自模型，正文复用结论和证据", async (t) => {
   const storage = database();
   t.after(() => storage.close());
-  storage.completeRun(storage.claimDue(1000)!.id, confirmed, [page], 1000);
+  storage.settle(storage.claimDue(1000)!, confirmed, [page], 1000);
   let commentAttempts = 0;
   const sent: { title: string; body: string }[] = [];
   const logs: string[] = [];
@@ -544,12 +539,12 @@ test("评论失败不阻塞 Gotify，重试不重新调查；标题来自模型�
 test("撤销后重新验证的交付使用新评论 ID；新正文不继承旧修订故障退避", (t) => {
   const storage = database();
   t.after(() => storage.close());
-  storage.completeRun(storage.claimDue(1000)!.id, confirmed, [page], 1000);
+  storage.settle(storage.claimDue(1000)!, confirmed, [page], 1000);
   const oldIds = new Set(storage.dueDeliveries(1000).map((delivery) => delivery.id));
   storage.observe({ ...memo, content: `${memo.content} 谢谢` }, 2000);
   assert.equal(storage.dueDeliveries(2000).length, 0);
-  storage.completeRun(
-    storage.claimDue(2000)!.id,
+  storage.settle(
+    storage.claimDue(2000)!,
     {
       ...confirmed,
       evidence: [{ snapshotId: "revalidated", quote: "现可购买" }],
@@ -561,13 +556,10 @@ test("撤销后重新验证的交付使用新评论 ID；新正文不继承旧�
   assert.equal(renewed.length, 2);
   assert.ok(renewed.every((delivery) => !oldIds.has(delivery.id)));
   storage.observe({ ...memo, content: `${memo.content} 改为新品` }, 3000);
-  for (let index = 0; index < 3; index++) {
-    const now = 3000 + index * 1000;
-    storage.failRun(storage.claimDue(now)!.id, "model", now, now + 1000);
-  }
-  assert.equal(storage.failureCount(memo.name), 3);
+  for (let index = 0; index < 3; index++) storage.markFailure(memo.name, 3000 + index * 1000);
+  assert.equal(storage.getTask(memo.name)?.failures, 3);
   storage.observe({ ...memo, content: `${memo.content} 再修订` }, 6000);
-  assert.equal(storage.failureCount(memo.name), 0);
+  assert.equal(storage.getTask(memo.name)?.failures, 0);
 });
 
 test("真实 HTTP 契约：评论指定 ID、409 核对、仅维护自有评论；Gotify JSON 标题正文与密钥隔离", async (t) => {
@@ -792,10 +784,10 @@ test(
     const storage = new Storage(join(directory, "data/tracker.sqlite"));
     storage.bindScope(scope);
     storage.applySnapshot(tasks, 1000);
-    for (const task of tasks) {
-      storage.completeRun(storage.claimDue(1000)!.id, waiting, [page], 1000);
-      for (const comment of comments.filter((item) => item.parent === task.name))
-        storage.rememberOwnComment(task.name, comment);
+    for (const current of tasks) {
+      const claimed = storage.claimDue(1000)!;
+      assert.equal(claimed.name, current.name);
+      storage.settle(claimed, waiting, [page], 1000);
     }
     for (const delivery of storage.dueDeliveries(1000))
       storage.finishDelivery(delivery.id, "remote");
@@ -872,7 +864,7 @@ test(
     writeFileSync(
       preload,
       `import { mock } from 'node:test';
-mock.timers.enable({ apis: ['Date', 'setInterval'], now: 1000 });
+mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
 process.on('message', (milliseconds) => {
   mock.timers.tick(milliseconds);
   process.send('advanced');
@@ -1015,12 +1007,12 @@ process.on('message', (milliseconds) => {
     await logLine("synced");
     assert.equal(patches, aligned);
 
-    // 单条评论已删导致的 404 只清理本地缓存，不阻塞其他评论或后续同步。
+    // 已删除的评论不再出现在列表中，因此不再尝试改权限，也不阻塞其他评论。
     missingComments.add(comments[2].name);
     tasks[1].visibility = "PROTECTED";
     await advance(3_600_000);
     await logLine("synced");
-    assert.deepEqual(patchNames.slice(aligned), [comments[2].name, comments[3].name]);
+    assert.deepEqual(patchNames.slice(aligned), [comments[3].name]);
     assert.equal(comments[3].visibility, "PROTECTED");
     const afterDeletion = patches;
     await advance(3_600_000);
@@ -1037,7 +1029,7 @@ process.on('message', (milliseconds) => {
     await advance(60_000);
     await logLine("synced");
     assert.ok(comments.slice(4).every((comment) => comment.visibility === "SPACE"));
-    // 正文仍可读而评论接口返回 404 时，同步和调查日志均保留实际失败请求。
+    // 正文仍可读而评论接口返回 404 时，同步与调查日志均保留实际失败请求。
     deletedTasks.delete(tasks[0].name);
     tasks[1].content += " 补充说明";
     commentsStatus = 404;
@@ -1046,7 +1038,7 @@ process.on('message', (milliseconds) => {
     assert.match(commentFailure, /httpStatus=404/);
     assert.match(commentFailure, /request="GET api\/memos"/);
     await advance(1000);
-    const cancellation = await logLine("investigation_cancelled");
+    const cancellation = await logLine("investigation_retry");
     assert.match(cancellation, /httpStatus=404/);
     assert.match(cancellation, /request="GET api\/memos"/);
     assert.match(cancellation, /error="Memos 请求失败（HTTP 404）"/);
@@ -1091,7 +1083,7 @@ test("测试开关仅放宽来源，不改变默认间隔；手动设置的短�
     const storage=new Storage(${JSON.stringify(path)});
     storage.bindScope(${JSON.stringify(scope)});
     storage.applySnapshot([${JSON.stringify(temporaryMemo)}],1000);
-    storage.scheduleRun(storage.claimDue(1000).id,{interval:'0s',reason:'联调'},1000);
+    storage.schedule(storage.claimDue(1000),{interval:'0s',reason:'联调'},1000);
     storage.close();
   `,
     ],

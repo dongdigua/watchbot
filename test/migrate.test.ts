@@ -26,7 +26,7 @@ const memo: Memo = {
   updateTime: "",
 };
 
-test("独立迁移脚本把旧库（含 goals/events、旧 observations）迁移到新结构并保持幂等", (t) => {
+test("独立迁移脚本把旧 8 表库合并到 tasks 内联状态并保持幂等", (t) => {
   const directory = mkdtempSync(join(tmpdir(), "rml-migrate-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const path = join(directory, "tracker.sqlite");
@@ -57,6 +57,9 @@ test("独立迁移脚本把旧库（含 goals/events、旧 observations）迁移
       run TEXT NOT NULL, created_at INTEGER NOT NULL
     );
     CREATE TABLE observations (run TEXT PRIMARY KEY, result TEXT NOT NULL);
+    CREATE TABLE task_inputs (
+      task TEXT PRIMARY KEY, input TEXT NOT NULL, revision INTEGER NOT NULL, state TEXT NOT NULL
+    );
     CREATE TABLE snapshots (id TEXT PRIMARY KEY, run TEXT NOT NULL, data TEXT NOT NULL);
     CREATE TABLE outbox (
       id TEXT PRIMARY KEY, dedup_key TEXT NOT NULL UNIQUE, task TEXT NOT NULL,
@@ -93,26 +96,56 @@ test("独立迁移脚本把旧库（含 goals/events、旧 observations）迁移
       evidence: [],
     }),
   );
+  db.prepare("INSERT INTO task_inputs VALUES (?, ?, 1, 'completed')").run(
+    memo.name,
+    JSON.stringify({ body: memo.content, authorComments: [] }),
+  );
+  for (const [name, creator] of [
+    ["memos/bot", scope.robot],
+    ["memos/author", scope.author],
+  ]) {
+    db.prepare("INSERT INTO comments VALUES (?, ?, ?, 'h', 'hash-1', NULL)").run(
+      name,
+      memo.name,
+      JSON.stringify({ ...memo, name, parent: memo.name, creator, content: `${creator} 评论` }),
+    );
+  }
+  db.prepare("INSERT INTO snapshots VALUES ('s1', 'run-1', ?)").run(
+    JSON.stringify({
+      id: "s1",
+      url: "https://example.com/product",
+      httpStatus: 200,
+      fetchedAt: 2000,
+      text: "open",
+    }),
+  );
   db.prepare(
     "INSERT INTO outbox VALUES ('rml-1', ?, ?, 1, 'gotify', '{}', 'sent', 0, 1000, '42')",
   ).run(`${memo.name}:goal-uuid-1:satisfied:gotify`, memo.name);
   db.close();
 
   const first = migrateDatabase(path);
-  assert.deepEqual(first, {
-    addedCycle: true,
-    migratedObservations: 1,
-    rewroteOutbox: 1,
-    backfilledInputs: 1,
-    droppedTables: ["events", "goals"],
-  });
+  assert.equal(first.rebuilt, true);
+  assert.equal(first.migratedInputs, 1);
+  assert.equal(first.migratedComments, 1);
+  assert.equal(first.migratedHistory, 1);
+  assert.equal(first.migratedSnapshots, 1);
+  assert.deepEqual(first.droppedTables, [
+    "events",
+    "goals",
+    "observations",
+    "task_inputs",
+    "comments",
+    "runs",
+  ]);
 
   const second = migrateDatabase(path);
   assert.deepEqual(second, {
-    addedCycle: false,
-    migratedObservations: 0,
-    rewroteOutbox: 0,
-    backfilledInputs: 0,
+    rebuilt: false,
+    migratedInputs: 0,
+    migratedComments: 0,
+    migratedHistory: 0,
+    migratedSnapshots: 0,
     droppedTables: [],
   });
 
@@ -124,6 +157,9 @@ test("独立迁移脚本把旧库（含 goals/events、旧 observations）迁移
   assert.equal(task.state, "completed");
   const ctx = storage.context(task);
   assert.equal(ctx.previousInput?.body, memo.content);
+  assert.equal(ctx.comments?.length, 1, "机器人评论不进入任务状态");
+  assert.equal(ctx.comments?.[0].creator, scope.author);
+  assert.deepEqual(ctx.knownSources, ["https://example.com/product"]);
   assert.deepEqual(ctx.history, [
     {
       checkedAt: new Date(1000).toISOString(),
@@ -132,10 +168,11 @@ test("独立迁移脚本把旧库（含 goals/events、旧 observations）迁移
     },
   ]);
 
-  // 确认去重键已迁移为 cycle=1，避免升级后重复发 Gotify。
-  storage.applySnapshot([{ ...memo, content: `${memo.content} 谢谢` }], 3000);
-  storage.completeRun(
-    storage.claimDue(3000)!.id,
+  // 确认去重键已迁移为 cycle=1：旧目标身份的完成通知不会因升级重发。
+  storage.observe({ ...memo, content: `${memo.content} 谢谢` }, 3000);
+  const current = storage.claimDue(3000)!;
+  storage.settle(
+    current,
     {
       observation: "satisfied",
       changed: false,
@@ -144,11 +181,11 @@ test("独立迁移脚本把旧库（含 goals/events、旧 observations）迁移
       notification: { title: "开售" },
       question: null,
       nextCheck: null,
-      evidence: [{ snapshotId: "s1", quote: "open" }],
+      evidence: [{ snapshotId: "s2", quote: "open" }],
     },
     [
       {
-        id: "s1",
+        id: "s2",
         url: "https://example.com/product",
         httpStatus: 200,
         fetchedAt: 3000,
