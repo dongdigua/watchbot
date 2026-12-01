@@ -292,7 +292,7 @@ Gotify 的触发依据是用户等待的事件，不是模型认为某条新闻�
 | 语言与运行时 | TypeScript、Node.js 24 LTS |
 | Agent | `@earendil-works/pi-agent-core`、`@earendil-works/pi-ai` |
 | 浏览器 | 原生 HTTP MCP；开发直接运行现有 Lightpanda 二进制，部署使用官方 `lightpanda/browser:latest` 独立容器 |
-| MCP 客户端 | `@modelcontextprotocol/sdk` |
+| MCP 客户端 | `@modelcontextprotocol/client` |
 | 存储 | `node:sqlite`，首版直接 SQL |
 | HTTP | Node.js `fetch` |
 | 调度 | SQLite 到期时间与进程定时扫描 |

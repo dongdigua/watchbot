@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { openBrowser } from "../../src/browser/client.ts";
 import { browserTools } from "../../src/browser/tools.ts";
 
@@ -15,8 +14,9 @@ test("实际 HTTP MCP 可读取 HTTPS 页面状态、正文和链接", { timeout
       timeout: 10000,
     });
     assert.notEqual(result.isError, true);
-    assert.equal(result.structuredContent?.httpStatus, 200);
-    assert.equal(result.structuredContent?.url, "https://example.com/");
+    const structured = result.structuredContent as Record<string, unknown> | undefined;
+    assert.equal(structured?.httpStatus, 200);
+    assert.equal(structured?.url, "https://example.com/");
     const text = await browser.callTool("markdown");
     assert.match(JSON.stringify(text.content), /documentation examples/i);
     const links = await browser.callTool("links");

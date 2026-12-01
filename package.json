@@ -22,7 +22,7 @@
     "@earendil-works/pi-agent-core": "1.5.2",
     "@earendil-works/pi-ai": "1.5.2",
     "@earendil-works/pi-schema": "1.5.2",
-    "@modelcontextprotocol/sdk": "1.32.2",
+    "@modelcontextprotocol/client": "2.4.0",
     "parse-duration": "2.1.11"
   },
   "devDependencies": {

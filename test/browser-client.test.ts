@@ -114,7 +114,10 @@ test("HTTP MCP 复用原生 Schema；主动 URL 越权不发出调用，自动�
       const result = await browser.callTool("goto", {
         url: "https://EXAMPLE.com:443/start",
       });
-      assert.equal(result.structuredContent?.url, "https://redirect.example/evidence");
+      assert.equal(
+        (result.structuredContent as Record<string, unknown> | undefined)?.url,
+        "https://redirect.example/evidence",
+      );
       await browser.callTool("markdown");
       for (const name of ["goto", "markdown"]) {
         await assert.rejects(

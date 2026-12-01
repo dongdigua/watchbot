@@ -1,6 +1,4 @@
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { CallToolResultSchema, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { assertAllowedUrl } from "./policy.ts";
 
 const readTools = new Set([
@@ -73,8 +71,7 @@ export async function openBrowser(
         assertCurrent();
         signal?.throwIfAborted();
         if (!available.has(name)) throw new Error("浏览工具未获授权");
-        // SDK 已按 CallToolResultSchema 解析；此处仅收窄其宽泛的返回联合类型。
-        const result = (await client.callTool(
+        const result = await client.callTool(
           {
             name,
             arguments:
@@ -85,9 +82,8 @@ export async function openBrowser(
                   }
                 : args,
           },
-          CallToolResultSchema,
           { signal },
-        )) as CallToolResult;
+        );
         assertCurrent();
         signal?.throwIfAborted();
         return result;

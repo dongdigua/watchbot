@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import type { CallToolResult } from "@modelcontextprotocol/client";
 import type { openBrowser } from "./client.ts";
 
 export interface PageSnapshot {
@@ -33,8 +33,10 @@ export function browserTools(browser: Browser) {
   async function navigate(args: Record<string, unknown>) {
     navigation = undefined;
     const result = await call("goto", args);
-    const status = result.structuredContent?.httpStatus;
-    const url = result.structuredContent?.url;
+    // v2 把 structuredContent 收窄为未知形状，取值前自行收窄。
+    const structured = result.structuredContent as Record<string, unknown> | undefined;
+    const status = structured?.httpStatus;
+    const url = structured?.url;
     if (
       !result.isError &&
       typeof status === "number" &&
