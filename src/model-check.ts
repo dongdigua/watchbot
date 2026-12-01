@@ -10,7 +10,9 @@ function fail(message: string): void {
 }
 
 async function main(): Promise<void> {
-  const args = process.argv.slice(2).filter((value) => value !== "--" && value !== "--test-mode");
+  const args = process.argv
+    .slice(2)
+    .filter((value) => value !== "--" && value !== "--test-mode");
   if (args.length !== 1 || !/^memos\/[a-zA-Z0-9_.@-]+$/.test(args[0])) {
     fail("用法：pnpm model:check -- memos/笔记UID");
     return;
@@ -33,9 +35,14 @@ async function main(): Promise<void> {
   process.once("SIGTERM", stop);
   try {
     const { signal } = controller;
-    const client = new MemosClient(process.env.MEMOS_URL, process.env.MEMOS_API_KEY);
+    const client = new MemosClient(
+      process.env.MEMOS_URL,
+      process.env.MEMOS_API_KEY,
+    );
     const scope = await client.discoverScope(signal);
-    const memo = (await client.listTasks(scope, signal)).find((item) => item.name === args[0]);
+    const memo = (await client.listTasks(scope, signal)).find(
+      (item) => item.name === args[0],
+    );
     if (!memo) throw new Error("任务已失效");
     // 预览不写入任何服务：没有历史与比较基线，只带当前正文与作者评论。
     const comments = await client.listComments(scope, memo, signal);
@@ -46,7 +53,9 @@ async function main(): Promise<void> {
       taskState: "tracking",
       bodyHash,
       comments,
-      commentBodyHashes: Object.fromEntries(comments.map((item) => [item.name, bodyHash])),
+      commentBodyHashes: Object.fromEntries(
+        comments.map((item) => [item.name, bodyHash]),
+      ),
     };
     const outcome = await investigate(
       config,
@@ -61,12 +70,14 @@ async function main(): Promise<void> {
           mode: "preview",
           task: memo.name,
           ...outcome,
-          snapshots: outcome.snapshots.map(({ id, url, fetchedAt, httpStatus }) => ({
-            id,
-            url,
-            fetchedAt,
-            httpStatus,
-          })),
+          snapshots: outcome.snapshots.map(
+            ({ id, url, fetchedAt, httpStatus }) => ({
+              id,
+              url,
+              fetchedAt,
+              httpStatus,
+            }),
+          ),
         },
         null,
         2,
@@ -74,7 +85,9 @@ async function main(): Promise<void> {
     );
     if (outcome.status !== "submitted") process.exitCode = 1;
   } catch {
-    fail("模型预览未完成：任务授权变化、服务请求失败或执行已取消；地址和凭据已省略");
+    fail(
+      "模型预览未完成：任务授权变化、服务请求失败或执行已取消；地址和凭据已省略",
+    );
   } finally {
     controller.abort();
     process.off("SIGINT", stop);

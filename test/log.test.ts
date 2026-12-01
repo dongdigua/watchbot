@@ -17,7 +17,11 @@ for (const configured of [
   test(`日志脱敏覆盖规范化后的服务地址：${JSON.stringify(configured)}`, async () => {
     await promisify(execFile)(
       process.execPath,
-      ["--input-type=module", "-e", script(new URL("../src/log.js", import.meta.url).href)],
+      [
+        "--input-type=module",
+        "-e",
+        script(new URL("../src/log.js", import.meta.url).href),
+      ],
       { env: { PATH: process.env.PATH, OPENAI_BASE_URL: configured } },
     );
   });

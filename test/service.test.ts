@@ -77,7 +77,10 @@ test("首次任务没有比较基线，不能跳过调查", (t) => {
   const run = storage.claimDue(1000)!;
   assert.throws(() => storage.skip(run, 1000), /已处理任务/);
   storage.settle(run, waiting, [page], 1000);
-  assert.equal(storage.context(storage.getTask(memo.name)!).previousInput?.body, memo.content);
+  assert.equal(
+    storage.context(storage.getTask(memo.name)!).previousInput?.body,
+    memo.content,
+  );
 });
 
 test("无关改动沿用原定时刻，不产生观察或新评论，已有交付不会丢失", (t) => {
@@ -107,7 +110,11 @@ test("无关改动沿用原定时刻，不产生观察或新评论，已有交�
     storage.dueDeliveries(2000).map((delivery) => delivery.id),
     pending.map((delivery) => delivery.id),
   );
-  assert.ok(storage.dueDeliveries(2000).every((delivery) => delivery.revision === task.revision));
+  assert.ok(
+    storage
+      .dueDeliveries(2000)
+      .every((delivery) => delivery.revision === task.revision),
+  );
   const comment = {
     ...memo,
     name: "memos/thanks",
@@ -129,17 +136,22 @@ test("无关改动沿用原定时刻，不产生观察或新评论，已有交�
   const changedComment = { ...comment, content: "辛苦了" };
   storage.recordComments(task, [changedComment], 4000);
   assert.equal(
-    storage.context(storage.getTask(memo.name)!).previousInput?.authorComments[0].content,
+    storage.context(storage.getTask(memo.name)!).previousInput
+      ?.authorComments[0].content,
     comment.content,
   );
   storage.skip(storage.claimDue(4000)!, 4000);
   storage.recordComments(storage.getTask(memo.name)!, [], 5000);
   assert.equal(
-    storage.context(storage.getTask(memo.name)!).previousInput?.authorComments[0].content,
+    storage.context(storage.getTask(memo.name)!).previousInput
+      ?.authorComments[0].content,
     changedComment.content,
   );
   storage.skip(storage.claimDue(5000)!, 5000);
-  assert.deepEqual(storage.context(storage.getTask(memo.name)!).previousInput?.authorComments, []);
+  assert.deepEqual(
+    storage.context(storage.getTask(memo.name)!).previousInput?.authorComments,
+    [],
+  );
   assert.equal(storage.claimDue(original.nextCheckAt! - 1), undefined);
   assert.ok(storage.claimDue(original.nextCheckAt!));
 });
@@ -173,7 +185,10 @@ test("无关改动保持已完成或待补充状态，旧修订不能跳过，�
       reopened: original.state === "completed",
     });
     assert.equal(storage.getTask(memo.name)?.state, "tracking");
-    assert.equal(storage.getTask(memo.name)?.cycle, original.state === "completed" ? 2 : 1);
+    assert.equal(
+      storage.getTask(memo.name)?.cycle,
+      original.state === "completed" ? 2 : 1,
+    );
   }
 });
 
@@ -216,8 +231,14 @@ test("有效观察、证据、完成和双路发送原子保存；无变化不�
     ["comment"],
   );
   assert.ok(acknowledgement[0].content.startsWith("仍在等待\n\n下次检查："));
-  assert.ok(!acknowledgement[0].content.includes("> 正式发售"), "常规进展评论不附证据块");
-  assert.ok(!acknowledgement[0].content.includes("等待官方更新"), "常规进展评论不附调度理由");
+  assert.ok(
+    !acknowledgement[0].content.includes("> 正式发售"),
+    "常规进展评论不附证据块",
+  );
+  assert.ok(
+    !acknowledgement[0].content.includes("等待官方更新"),
+    "常规进展评论不附调度理由",
+  );
   storage.finishDelivery(acknowledgement[0].id, "memos/comment");
   const next = storage.claimDue(1000 + 2 * DAY_MS)!;
   storage.settle(
@@ -259,12 +280,18 @@ test("有效观察、证据、完成和双路发送原子保存；无变化不�
     ["comment", "gotify"],
   );
   const expectedBody = `${confirmed.summary}\n\n${page.url}\n> 2026-11-30 正式发售\n>\n> 现可购买`;
-  assert.equal(deliveries[0].content, `${confirmed.notification!.title}\n\n${expectedBody}`);
+  assert.equal(
+    deliveries[0].content,
+    `${confirmed.notification!.title}\n\n${expectedBody}`,
+  );
   assert.deepEqual(JSON.parse(deliveries[1].content), {
     title: confirmed.notification!.title,
     body: expectedBody,
   });
-  assert.equal(storage.context(storage.getTask(memo.name)!).taskState, "completed");
+  assert.equal(
+    storage.context(storage.getTask(memo.name)!).taskState,
+    "completed",
+  );
 });
 
 test("历史上下文仅保留最近 5 条精简备忘，兼容旧库缺少 notes 的记录", (t) => {
@@ -303,7 +330,8 @@ test("完成后的措辞更新或追问不重复通知；reopen 递增 cycle 可
   const storage = database();
   t.after(() => storage.close());
   storage.settle(storage.claimDue(1000)!, confirmed, [page], 1000);
-  for (const delivery of storage.dueDeliveries(1000)) storage.finishDelivery(delivery.id, "remote");
+  for (const delivery of storage.dueDeliveries(1000))
+    storage.finishDelivery(delivery.id, "remote");
   storage.observe({ ...memo, content: `${memo.content} 谢谢` }, 2000);
   const revised = storage.claimDue(2000)!;
   assert.ok(revised);
@@ -317,14 +345,22 @@ test("完成后的措辞更新或追问不重复通知；reopen 递增 cycle 可
     2000,
   );
   assert.equal(storage.dueDeliveries(2000).length, 0);
-  const question = { ...memo, name: "memos/ask", parent: memo.name, content: "在哪看到的？" };
+  const question = {
+    ...memo,
+    name: "memos/ask",
+    parent: memo.name,
+    content: "在哪看到的？",
+  };
   storage.recordComments(storage.getTask(memo.name)!, [question], 2500);
   storage.skip(storage.claimDue(2500)!, 2500, "在官网商品页看到的。");
   assert.equal(storage.getTask(memo.name)?.state, "completed");
   assert.equal(storage.getTask(memo.name)?.cycle, 1);
   const replyDeliveries = storage.dueDeliveries(2500);
   assert.deepEqual(
-    replyDeliveries.map((delivery) => ({ channel: delivery.channel, content: delivery.content })),
+    replyDeliveries.map((delivery) => ({
+      channel: delivery.channel,
+      content: delivery.content,
+    })),
     [{ channel: "comment", content: "在官网商品页看到的。" }],
   );
   storage.finishDelivery(replyDeliveries[0].id, "remote-reply");
@@ -341,7 +377,9 @@ test("完成后的措辞更新或追问不重复通知；reopen 递增 cycle 可
   );
   assert.equal(storage.getTask(memo.name)?.cycle, 2);
   assert.equal(
-    storage.dueDeliveries(3000).filter((delivery) => delivery.channel === "gotify").length,
+    storage
+      .dueDeliveries(3000)
+      .filter((delivery) => delivery.channel === "gotify").length,
     1,
   );
 });
@@ -359,7 +397,10 @@ test("正文修订撤销未发送交付与旧运行；可见性变化只同步�
   // 正文修订：撤销旧运行与待发送交付。
   storage.observe({ ...memo, content: `${memo.content} 修订` }, 4000);
   assert.equal(storage.dueDeliveries(4000).length, 0);
-  assert.throws(() => storage.settle(run, confirmed, [page], 4000), /修订已失效/);
+  assert.throws(
+    () => storage.settle(run, confirmed, [page], 4000),
+    /修订已失效/,
+  );
 });
 
 test("已完成任务仅可见性变化不丢失待发送 Gotify", (t) => {
@@ -367,11 +408,15 @@ test("已完成任务仅可见性变化不丢失待发送 Gotify", (t) => {
   t.after(() => storage.close());
   storage.settle(storage.claimDue(1000)!, confirmed, [page], 1000);
   assert.equal(storage.getTask(memo.name)?.state, "completed");
-  const before = storage.dueDeliveries(1000).filter((delivery) => delivery.channel === "gotify");
+  const before = storage
+    .dueDeliveries(1000)
+    .filter((delivery) => delivery.channel === "gotify");
   assert.equal(before.length, 1);
   storage.observe({ ...memo, visibility: "PROTECTED" }, 2000);
   assert.equal(storage.getTask(memo.name)?.state, "completed");
-  const after = storage.dueDeliveries(2000).filter((delivery) => delivery.channel === "gotify");
+  const after = storage
+    .dueDeliveries(2000)
+    .filter((delivery) => delivery.channel === "gotify");
   assert.equal(after.length, 1);
   assert.equal(after[0].id, before[0].id);
 });
@@ -411,14 +456,25 @@ test("缺来源会被领取并进入待补充；作者留言按 UID、内容去�
     name: "memos/stranger",
     creator: "users/other",
   };
-  assert.equal(storage.recordComments(storage.getTask(memo.name)!, [bot, stranger], 2000), false);
   assert.equal(
-    storage.recordComments(storage.getTask(memo.name)!, [user, bot, stranger], 2000),
+    storage.recordComments(storage.getTask(memo.name)!, [bot, stranger], 2000),
+    false,
+  );
+  assert.equal(
+    storage.recordComments(
+      storage.getTask(memo.name)!,
+      [user, bot, stranger],
+      2000,
+    ),
     true,
   );
   const revision = storage.getTask(memo.name)!.revision;
   assert.equal(
-    storage.recordComments(storage.getTask(memo.name)!, [user, bot, stranger], 3000),
+    storage.recordComments(
+      storage.getTask(memo.name)!,
+      [user, bot, stranger],
+      3000,
+    ),
     false,
   );
   assert.equal(storage.getTask(memo.name)!.revision, revision);
@@ -457,8 +513,16 @@ test("作者评论可独立补充来源；重读保留授权，编辑和删除�
   );
   task = storage.getTask(memo.name)!;
   assert.deepEqual(task.hostnames, ["replacement.example"]);
-  assert.throws(() => storage.settle(oldRun, waiting, [page], 3000), /修订已失效/);
-  storage.settle(storage.claimDue(3000)!, { ...waiting, evidence: [] }, [], 3000);
+  assert.throws(
+    () => storage.settle(oldRun, waiting, [page], 3000),
+    /修订已失效/,
+  );
+  storage.settle(
+    storage.claimDue(3000)!,
+    { ...waiting, evidence: [] },
+    [],
+    3000,
+  );
   assert.ok(storage.dueDeliveries(3000).length);
   storage.recordComments(storage.getTask(memo.name)!, [], 4000);
   task = storage.getTask(memo.name)!;
@@ -484,17 +548,26 @@ test("作者评论可为已完成任务重新开启追踪，处理后递增 cycl
   assert.equal(task.memo.content, memo.content);
   assert.equal(storage.context(task).needsAnalysis, true);
   assert.equal(storage.dueDeliveries(2000).length, 0);
-  storage.settle(storage.claimDue(2000)!, { ...waiting, evidence: [] }, [], 2000, {
-    reviewed: true,
-    reopened: true,
-  });
+  storage.settle(
+    storage.claimDue(2000)!,
+    { ...waiting, evidence: [] },
+    [],
+    2000,
+    {
+      reviewed: true,
+      reopened: true,
+    },
+  );
   task = storage.getTask(memo.name)!;
   assert.equal(task.state, "tracking");
   assert.equal(task.cycle, 2);
   assert.equal(storage.context(task).needsAnalysis, false);
   assert.equal(storage.recordComments(task, [comment], 3000), false);
   assert.equal(storage.observe(memo, 3000), false);
-  assert.deepEqual(storage.getTask(memo.name)!.hostnames, ["example.com", "second.example"]);
+  assert.deepEqual(storage.getTask(memo.name)!.hostnames, [
+    "example.com",
+    "second.example",
+  ]);
 });
 
 test("评论失败不阻塞 Gotify，重试不重新调查；标题来自模型，正文复用结论和证据", async (t) => {
@@ -540,7 +613,9 @@ test("撤销后重新验证的交付使用新评论 ID；新正文不继承旧�
   const storage = database();
   t.after(() => storage.close());
   storage.settle(storage.claimDue(1000)!, confirmed, [page], 1000);
-  const oldIds = new Set(storage.dueDeliveries(1000).map((delivery) => delivery.id));
+  const oldIds = new Set(
+    storage.dueDeliveries(1000).map((delivery) => delivery.id),
+  );
   storage.observe({ ...memo, content: `${memo.content} 谢谢` }, 2000);
   assert.equal(storage.dueDeliveries(2000).length, 0);
   storage.settle(
@@ -556,7 +631,8 @@ test("撤销后重新验证的交付使用新评论 ID；新正文不继承旧�
   assert.equal(renewed.length, 2);
   assert.ok(renewed.every((delivery) => !oldIds.has(delivery.id)));
   storage.observe({ ...memo, content: `${memo.content} 改为新品` }, 3000);
-  for (let index = 0; index < 3; index++) storage.markFailure(memo.name, 3000 + index * 1000);
+  for (let index = 0; index < 3; index++)
+    storage.markFailure(memo.name, 3000 + index * 1000);
   assert.equal(storage.getTask(memo.name)?.failures, 3);
   storage.observe({ ...memo, content: `${memo.content} 再修订` }, 6000);
   assert.equal(storage.getTask(memo.name)?.failures, 0);
@@ -578,7 +654,9 @@ test("真实 HTTP 契约：评论指定 ID、409 核对、仅维护自有评论�
     const url = new URL(req.url!, "http://fixture.test");
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk);
-    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined;
+    const body = chunks.length
+      ? JSON.parse(Buffer.concat(chunks).toString())
+      : undefined;
     res.setHeader("Content-Type", "application/json");
     if (url.pathname === "/message") {
       assert.equal(req.headers["x-gotify-key"], "gotify-secret");
@@ -586,7 +664,11 @@ test("真实 HTTP 契约：评论指定 ID、409 核对、仅维护自有评论�
       gotifyBody = body;
       res.statusCode = gotifyStatus;
       res.end(
-        JSON.stringify(gotifyStatus === 200 ? { id: 123 } : { error: `gotify-secret ${base}` }),
+        JSON.stringify(
+          gotifyStatus === 200
+            ? { id: 123 }
+            : { error: `gotify-secret ${base}` },
+        ),
       );
     } else {
       assert.equal(req.headers.authorization, "Bearer memos-secret");
@@ -607,7 +689,10 @@ test("真实 HTTP 契约：评论指定 ID、409 核对、仅维护自有评论�
         comment = { ...comment, ...body };
         res.end(JSON.stringify(comment));
       } else if (url.pathname === "/api/memos") {
-        assert.equal(url.searchParams.get("filter"), 'parent == "memos/product"');
+        assert.equal(
+          url.searchParams.get("filter"),
+          'parent == "memos/product"',
+        );
         res.end(JSON.stringify({ memos: [comment] }));
       } else res.end(JSON.stringify(comment));
     }
@@ -621,12 +706,25 @@ test("真实 HTTP 契约：评论指定 ID、409 核对、仅维护自有评论�
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const memos = new MemosClient(base, "memos-secret");
   const gotify = new GotifyClient(base, "gotify-secret");
-  assert.equal((await memos.createComment(scope, memo, id, comment.content)).parent, memo.name);
-  assert.equal((await memos.createComment(scope, memo, id, comment.content)).name, comment.name);
+  assert.equal(
+    (await memos.createComment(scope, memo, id, comment.content)).parent,
+    memo.name,
+  );
+  assert.equal(
+    (await memos.createComment(scope, memo, id, comment.content)).name,
+    comment.name,
+  );
   assert.equal((await memos.listComments(scope, memo)).length, 1);
   for (const visibility of ["SPACE", "PROTECTED", "PUBLIC"]) {
     assert.equal(
-      (await memos.setCommentPermissions(scope, comment, scope.space, visibility)).visibility,
+      (
+        await memos.setCommentPermissions(
+          scope,
+          comment,
+          scope.space,
+          visibility,
+        )
+      ).visibility,
       visibility,
     );
   }
@@ -650,13 +748,19 @@ test("真实 HTTP 契约：评论指定 ID、409 核对、仅维护自有评论�
     priority: 5,
   });
   gotifyStatus = 403;
-  await assert.rejects(gotify.send("模型标题", "模型正文"), (error: unknown) => {
-    assert.ok(error instanceof GotifyError);
-    assert.equal(error.status, 403);
-    assert.ok(!String(error).includes(base) && !String(error).includes("gotify-secret"));
-    assert.equal(error.cause, undefined);
-    return true;
-  });
+  await assert.rejects(
+    gotify.send("模型标题", "模型正文"),
+    (error: unknown) => {
+      assert.ok(error instanceof GotifyError);
+      assert.equal(error.status, 403);
+      assert.ok(
+        !String(error).includes(base) &&
+          !String(error).includes("gotify-secret"),
+      );
+      assert.equal(error.cause, undefined);
+      return true;
+    },
+  );
 });
 
 test("启动失败记录阶段和原因，不记录配置值或上游响应正文", async (t) => {
@@ -725,14 +829,19 @@ test("启动失败记录阶段和原因，不记录配置值或上游响应正�
   for (const scenario of cases) {
     const directory = mkdtempSync(join(tmpdir(), "rml-startup-"));
     t.after(() => rmSync(directory, { recursive: true, force: true }));
-    if (scenario.stage === "storage") writeFileSync(join(directory, "data"), "not a directory");
+    if (scenario.stage === "storage")
+      writeFileSync(join(directory, "data"), "not a directory");
     status = scenario.status ?? 401;
     await assert.rejects(
-      promisify(execFile)(process.execPath, [new URL("../src/main.js", import.meta.url).pathname], {
-        cwd: directory,
-        env: { ...env, ...scenario.env },
-        timeout: 10_000,
-      }),
+      promisify(execFile)(
+        process.execPath,
+        [new URL("../src/main.js", import.meta.url).pathname],
+        {
+          cwd: directory,
+          env: { ...env, ...scenario.env },
+          timeout: 10_000,
+        },
+      ),
       (error: unknown) => {
         const failure = error as Error & {
           code: number;
@@ -839,7 +948,8 @@ test(
           res.statusCode = commentsStatus;
           body = {
             memos: comments.filter(
-              (item) => item.parent === parent && !missingComments.has(item.name),
+              (item) =>
+                item.parent === parent && !missingComments.has(item.name),
             ),
           };
         } else {
@@ -854,7 +964,11 @@ test(
         body = tasks.find((item) => `/api/${item.name}` === path);
       }
       res.end(
-        JSON.stringify(res.statusCode === 200 ? body : { error: "memos-secret upstream-secret" }),
+        JSON.stringify(
+          res.statusCode === 200
+            ? body
+            : { error: "memos-secret upstream-secret" },
+        ),
       );
     });
     server.listen(0, "127.0.0.1");
@@ -872,7 +986,11 @@ process.on('message', (milliseconds) => {
     );
     const child = spawn(
       process.execPath,
-      ["--import", preload, new URL("../src/main.js", import.meta.url).pathname],
+      [
+        "--import",
+        preload,
+        new URL("../src/main.js", import.meta.url).pathname,
+      ],
       {
         cwd: directory,
         env: {
@@ -951,7 +1069,9 @@ process.on('message', (milliseconds) => {
     await advance(3_600_000);
     await logLine("synced");
     assert.deepEqual(patchNames, [comments[5].name]);
-    assert.ok(comments.every((comment) => comment.visibility === memo.visibility));
+    assert.ok(
+      comments.every((comment) => comment.visibility === memo.visibility),
+    );
     await advance(3_600_000);
     await logLine("synced");
     assert.equal(patches, 1, "没有权限差异时不发送 PATCH");
@@ -995,13 +1115,20 @@ process.on('message', (milliseconds) => {
     tasks[2].visibility = "PROTECTED";
     patchStatus = 503;
     await advance(3_600_000);
-    assert.match(await logLine("sync_retry"), /failures=1 retryInMs=60000 httpStatus=503/);
+    assert.match(
+      await logLine("sync_retry"),
+      /failures=1 retryInMs=60000 httpStatus=503/,
+    );
     assert.equal(patches, 2);
     patchStatus = 200;
     await advance(60_000);
     await logLine("synced");
-    assert.ok(comments.slice(2, 4).every((comment) => comment.visibility === "PUBLIC"));
-    assert.ok(comments.slice(4).every((comment) => comment.visibility === "PROTECTED"));
+    assert.ok(
+      comments.slice(2, 4).every((comment) => comment.visibility === "PUBLIC"),
+    );
+    assert.ok(
+      comments.slice(4).every((comment) => comment.visibility === "PROTECTED"),
+    );
     const aligned = patches;
     await advance(3_600_000);
     await logLine("synced");
@@ -1028,7 +1155,9 @@ process.on('message', (milliseconds) => {
     patchStatus = 200;
     await advance(60_000);
     await logLine("synced");
-    assert.ok(comments.slice(4).every((comment) => comment.visibility === "SPACE"));
+    assert.ok(
+      comments.slice(4).every((comment) => comment.visibility === "SPACE"),
+    );
     // 正文仍可读而评论接口返回 404 时，同步与调查日志均保留实际失败请求。
     deletedTasks.delete(tasks[0].name);
     tasks[1].content += " 补充说明";
@@ -1043,8 +1172,16 @@ process.on('message', (milliseconds) => {
     assert.match(cancellation, /request="GET api\/memos"/);
     assert.match(cancellation, /error="Memos 请求失败（HTTP 404）"/);
 
-    const logs = [first, commentFailure, cancellation, ...output, stderr].join("\n");
-    for (const secret of [base, "memos-secret", "upstream-secret", "model-secret", "gotify-secret"])
+    const logs = [first, commentFailure, cancellation, ...output, stderr].join(
+      "\n",
+    );
+    for (const secret of [
+      base,
+      "memos-secret",
+      "upstream-secret",
+      "model-secret",
+      "gotify-secret",
+    ])
       assert.ok(!logs.includes(secret), `日志泄露 ${secret}`);
   },
 );
@@ -1061,9 +1198,13 @@ test("测试开关仅放宽来源，不改变默认间隔；手动设置的短�
     assert.ok(assertAllowedUrl(sources.urls[0],new Set(sources.hostnames)));
     assert.throws(()=>assertAllowedUrl('http://127.0.0.2:9876/test',new Set(sources.hostnames)));
     assert.equal(extractSources('http://user:secret@127.0.0.1/test').urls.length,0);`;
-  await promisify(execFile)(process.execPath, ["--input-type=module", "-e", script], {
-    env: { PATH: process.env.PATH },
-  });
+  await promisify(execFile)(
+    process.execPath,
+    ["--input-type=module", "-e", script],
+    {
+      env: { PATH: process.env.PATH },
+    },
+  );
   const directory = mkdtempSync(join(tmpdir(), "rml-test-mode-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const path = join(directory, "tracker.sqlite");

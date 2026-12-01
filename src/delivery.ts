@@ -20,7 +20,11 @@ export class GotifyClient {
     this.#token = token;
   }
 
-  async send(title: string, body: string, signal?: AbortSignal): Promise<string> {
+  async send(
+    title: string,
+    body: string,
+    signal?: AbortSignal,
+  ): Promise<string> {
     let response: Response;
     try {
       response = await fetch(new URL("message", this.#base), {
@@ -44,7 +48,8 @@ export class GotifyClient {
     // 2xx 即发送成功；消息 ID 尽力解析，解析失败不触发重试以免重复通知。
     try {
       const body = (await response.json()) as { id?: unknown };
-      if (Number.isSafeInteger(body.id) && Number(body.id) > 0) return String(body.id);
+      if (Number.isSafeInteger(body.id) && Number(body.id) > 0)
+        return String(body.id);
     } catch {
       /* 解析失败不影响发送结果。 */
     }

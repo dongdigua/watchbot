@@ -24,7 +24,9 @@ export class MemosError extends Error {
 
   constructor(status?: number, detail?: string, request?: string) {
     super(
-      status ? `Memos 请求失败（HTTP ${status}）` : `Memos 请求失败${detail ? `：${detail}` : ""}`,
+      status
+        ? `Memos 请求失败（HTTP ${status}）`
+        : `Memos 请求失败${detail ? `：${detail}` : ""}`,
     );
     this.status = status;
     this.request = request;
@@ -44,7 +46,8 @@ function text(value: unknown): string {
 
 function resource(value: unknown, kind: "spaces" | "users" | "memos"): string {
   const name = text(value);
-  if (!new RegExp(`^${kind}/[a-zA-Z0-9_.@-]+$`).test(name)) throw new Error("Memos 资源标识无效");
+  if (!new RegExp(`^${kind}/[a-zA-Z0-9_.@-]+$`).test(name))
+    throw new Error("Memos 资源标识无效");
   return name;
 }
 
@@ -55,13 +58,19 @@ function readMemo(value: unknown): Memo {
   return {
     name: resource(memo.name, "memos"),
     creator: resource(memo.creator, "users"),
-    space: memo.space === undefined || memo.space === "" ? "" : resource(memo.space, "spaces"),
+    space:
+      memo.space === undefined || memo.space === ""
+        ? ""
+        : resource(memo.space, "spaces"),
     // Memos 非 Markdown 模式会把纯文本链接存成 https\://，读入时还原以便解析。
     content: text(memo.content).replace(/(https?)\\+:\/\//gi, "$1://"),
     visibility: text(memo.visibility),
     state: text(memo.state),
     tags: tags.map(text),
-    parent: memo.parent === undefined || memo.parent === "" ? "" : resource(memo.parent, "memos"),
+    parent:
+      memo.parent === undefined || memo.parent === ""
+        ? ""
+        : resource(memo.parent, "memos"),
     updateTime: text(memo.updateTime ?? ""),
   };
 }
@@ -93,7 +102,8 @@ export class MemosClient {
   ): Promise<Record<string, unknown>> {
     const request = `${write?.method ?? "GET"} api/${path}`;
     const url = new URL(`api/${path}`, this.#base);
-    for (const [key, value] of Object.entries(query)) url.searchParams.set(key, value);
+    for (const [key, value] of Object.entries(query))
+      url.searchParams.set(key, value);
     let response: Response;
     try {
       response = await fetch(url, {
@@ -112,7 +122,11 @@ export class MemosClient {
       signal?.throwIfAborted();
       // fetch 只报 "fetch failed"，真实原因在 cause；只取原因文本，不附带地址和凭据。
       const cause = error instanceof Error ? error.cause : undefined;
-      throw new MemosError(undefined, cause instanceof Error ? cause.message : "", request);
+      throw new MemosError(
+        undefined,
+        cause instanceof Error ? cause.message : "",
+        request,
+      );
     }
     if (!response.ok) {
       await response.body?.cancel();
@@ -138,12 +152,17 @@ export class MemosClient {
     const seen = new Set<string>();
     let pageToken = "";
     do {
-      const page = await this.#get(path, { ...query, pageSize: "100", pageToken }, signal);
+      const page = await this.#get(
+        path,
+        { ...query, pageSize: "100", pageToken },
+        signal,
+      );
       const values = page[field] ?? [];
       if (!Array.isArray(values)) throw new Error("Memos 分页内容无效");
       items.push(...values);
       pageToken = text(page.nextPageToken ?? "");
-      if (pageToken && seen.has(pageToken)) throw new Error("Memos 分页游标重复，未完成同步");
+      if (pageToken && seen.has(pageToken))
+        throw new Error("Memos 分页游标重复，未完成同步");
       seen.add(pageToken);
     } while (pageToken);
     return items;
@@ -155,15 +174,22 @@ export class MemosClient {
     if (me.role !== "USER" || me.state !== "NORMAL")
       throw new Error("Memos 机器人必须是正常的普通账户");
     const spaces = await this.#list("spaces", "spaces", {}, signal);
-    if (spaces.length !== 1) throw new Error("无法唯一确定 Track Space，需要用户指定");
+    if (spaces.length !== 1)
+      throw new Error("无法唯一确定 Track Space，需要用户指定");
     const space = object(spaces[0]);
     const name = resource(space.name, "spaces");
-    if (space.currentUserRole !== "USER") throw new Error("Memos 机器人必须是 Space User");
-    const members = (await this.#list(`${name}/members`, "spaceMembers", {}, signal)).map(object);
-    if (!members.some((member) => member.user === robot && member.role === "USER"))
+    if (space.currentUserRole !== "USER")
+      throw new Error("Memos 机器人必须是 Space User");
+    const members = (
+      await this.#list(`${name}/members`, "spaceMembers", {}, signal)
+    ).map(object);
+    if (
+      !members.some((member) => member.user === robot && member.role === "USER")
+    )
       throw new Error("未确认机器人 Space 成员身份");
     const authors = members.filter((member) => member.user !== robot);
-    if (authors.length !== 1) throw new Error("无法唯一确定追踪笔记作者，需要用户指定");
+    if (authors.length !== 1)
+      throw new Error("无法唯一确定追踪笔记作者，需要用户指定");
     return { space: name, author: resource(authors[0].user, "users"), robot };
   }
 
@@ -197,7 +223,11 @@ export class MemosClient {
     return new URL(resource(name, "memos"), this.#base).href;
   }
 
-  async listComments(scope: TrackingScope, task: Memo, signal?: AbortSignal): Promise<Memo[]> {
+  async listComments(
+    scope: TrackingScope,
+    task: Memo,
+    signal?: AbortSignal,
+  ): Promise<Memo[]> {
     if (!isTrackingMemo(task, scope)) throw new Error("拒绝读取范围外评论");
     const comments = (
       await this.#list(
@@ -223,7 +253,11 @@ export class MemosClient {
     content: string,
     signal?: AbortSignal,
   ): Promise<Memo> {
-    if (!isTrackingMemo(task, scope) || !/^rml-[a-f0-9]{32}$/.test(id) || !content.trim())
+    if (
+      !isTrackingMemo(task, scope) ||
+      !/^rml-[a-f0-9]{32}$/.test(id) ||
+      !content.trim()
+    )
       throw new Error("拒绝创建范围外或无效评论");
     try {
       await this.#get("memos", { memoId: id }, signal, {
@@ -266,14 +300,19 @@ export class MemosClient {
       throw new Error("仅允许维护机器人自有评论权限");
     // 入参来自存储已核对的机器人自有评论，直接 PATCH；只核对远端返回结果。
     const result = readMemo(
-      await this.#get(resource(comment.name, "memos"), { updateMask: "space,visibility" }, signal, {
-        method: "PATCH",
-        body: {
-          name: comment.name,
-          space: resource(space, "spaces"),
-          visibility,
+      await this.#get(
+        resource(comment.name, "memos"),
+        { updateMask: "space,visibility" },
+        signal,
+        {
+          method: "PATCH",
+          body: {
+            name: comment.name,
+            space: resource(space, "spaces"),
+            visibility,
+          },
         },
-      }),
+      ),
     );
     if (
       result.name !== comment.name ||

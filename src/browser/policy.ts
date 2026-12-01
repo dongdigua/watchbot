@@ -54,18 +54,27 @@ export function extractSources(body: string): {
   };
 }
 
+/** 只有原作者对当前笔记的评论能补充目标与授权；其他账户和机器人评论不参与。 */
+export function authorComments(memo: Memo, comments: Memo[] = []): Memo[] {
+  return comments.filter(
+    (comment) =>
+      comment.creator === memo.creator && comment.parent === memo.name,
+  );
+}
+
 export function taskSources(memo: Memo, comments: Memo[] = []) {
   return extractSources(
     [
       memo.content,
-      ...comments
-        .filter((comment) => comment.creator === memo.creator && comment.parent === memo.name)
-        .map((comment) => comment.content),
+      ...authorComments(memo, comments).map((comment) => comment.content),
     ].join("\n"),
   );
 }
 
-export function assertAllowedUrl(value: string, hostnames: ReadonlySet<string>): URL {
+export function assertAllowedUrl(
+  value: string,
+  hostnames: ReadonlySet<string>,
+): URL {
   const url = parseSourceUrl(value);
   if (!url || !hostnames.has(url.hostname))
     throw new Error("浏览 URL 不符合当前任务的 HTTPS 主机名授权");

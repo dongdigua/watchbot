@@ -10,9 +10,17 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
-import { taskSources, assertAllowedUrl } from "./browser/policy.ts";
+import {
+  authorComments,
+  taskSources,
+  assertAllowedUrl,
+} from "./browser/policy.ts";
 import { minimumInterval, nextCheckAt, type CheckPlan } from "./scheduler.ts";
-import { isTrackingMemo, type Memo, type TrackingScope } from "./memos/client.ts";
+import {
+  isTrackingMemo,
+  type Memo,
+  type TrackingScope,
+} from "./memos/client.ts";
 
 export interface Delivery {
   id: string;
@@ -94,7 +102,9 @@ const readTask = (row: TaskRow): Task => {
     commentBodyHashes: Object.fromEntries(
       comments.map((comment) => [comment.memo.name, comment.bodyHash]),
     ),
-    lastInput: row.last_input ? (JSON.parse(row.last_input) as LastInput) : null,
+    lastInput: row.last_input
+      ? (JSON.parse(row.last_input) as LastInput)
+      : null,
     history: JSON.parse(row.history) as HistoryEntry[],
     knownSources: JSON.parse(row.known_sources) as string[],
     failures: row.failures,
@@ -113,7 +123,10 @@ const shortLocalTime = new Intl.DateTimeFormat("zh-CN", {
   hour12: false,
 });
 
-function formatEvidence(evidence: TrackingResult["evidence"], snapshots: PageSnapshot[]): string {
+function formatEvidence(
+  evidence: TrackingResult["evidence"],
+  snapshots: PageSnapshot[],
+): string {
   const byUrl = new Map<string, string[]>();
   for (const item of evidence) {
     const page = snapshots.find((snapshot) => snapshot.id === item.snapshotId)!;
@@ -148,7 +161,8 @@ export class Storage {
   #db: DatabaseSync;
 
   constructor(path: string) {
-    if (path !== ":memory:") mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    if (path !== ":memory:")
+      mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     this.#db = new DatabaseSync(path);
     this.#db.exec(`
       PRAGMA foreign_keys = ON;
@@ -233,7 +247,9 @@ export class Storage {
         current.author !== scope.author ||
         current.robot !== scope.robot)
     )
-      throw new Error("数据库已绑定其他 Memos 范围，必须先询问用户，不能自动改选");
+      throw new Error(
+        "数据库已绑定其他 Memos 范围，必须先询问用户，不能自动改选",
+      );
     this.#run(
       "INSERT OR IGNORE INTO scope VALUES (1, ?, ?, ?)",
       scope.space,
@@ -256,22 +272,28 @@ export class Storage {
   }
 
   listTasks(): Task[] {
-    return this.#all<TaskRow>("SELECT * FROM tasks ORDER BY name").map(readTask);
+    return this.#all<TaskRow>("SELECT * FROM tasks ORDER BY name").map(
+      readTask,
+    );
   }
 
   observe(memo: Memo, now: number): boolean {
-    if (!isTrackingMemo(memo, this.#scope())) throw new Error("拒绝保存不属于绑定范围的任务");
+    if (!isTrackingMemo(memo, this.#scope()))
+      throw new Error("拒绝保存不属于绑定范围的任务");
     const current = this.getTask(memo.name);
     const comments = current?.comments ?? [];
     const sources = taskSources(memo, comments);
     const bodyHash = createHash("sha256").update(memo.content).digest("hex");
     const minimumChanged =
-      !!current && minimumInterval(current.memo, comments) !== minimumInterval(memo, comments);
+      !!current &&
+      minimumInterval(current.memo, comments) !==
+        minimumInterval(memo, comments);
     // 正文、来源、检查下限或重新激活推进修订；控制字段变化只更新记录。
     const changed = Boolean(
       current?.bodyHash !== bodyHash ||
       minimumChanged ||
-      (current && JSON.stringify(current.urls) !== JSON.stringify(sources.urls)) ||
+      (current &&
+        JSON.stringify(current.urls) !== JSON.stringify(sources.urls)) ||
       current?.state === "inactive",
     );
     const keepSchedule =
@@ -313,7 +335,11 @@ export class Storage {
           bodyHash: current!.commentBodyHashes[comment.name] ?? bodyHash,
         })),
       ),
-      keepSchedule ? current.nextCheckAt : hasSources && state !== "completed" ? now : null,
+      keepSchedule
+        ? current.nextCheckAt
+        : hasSources && state !== "completed"
+          ? now
+          : null,
       keepSchedule
         ? current.scheduleReason
         : hasSources
@@ -325,7 +351,10 @@ export class Storage {
   }
 
   #cancelDeliveries(name: string): void {
-    this.#run("UPDATE outbox SET state = 'cancelled' WHERE task = ? AND state = 'pending'", name);
+    this.#run(
+      "UPDATE outbox SET state = 'cancelled' WHERE task = ? AND state = 'pending'",
+      name,
+    );
   }
 
   deactivate(name: string): boolean {
@@ -351,7 +380,8 @@ export class Storage {
         if (this.observe(memo, now)) changed.push(memo.name);
       }
       for (const task of this.listTasks())
-        if (!names.has(task.name) && this.deactivate(task.name)) changed.push(task.name);
+        if (!names.has(task.name) && this.deactivate(task.name))
+          changed.push(task.name);
       return changed;
     });
   }
@@ -373,8 +403,13 @@ export class Storage {
   schedule(task: Task, plan: CheckPlan, now: number): void {
     this.assertCurrent(task.name, task.revision);
     const current = this.getTask(task.name)!;
-    if (current.state !== "tracking") throw new Error("只有追踪中的任务可以安排定期检查");
-    const due = nextCheckAt(plan, now, minimumInterval(current.memo, current.comments));
+    if (current.state !== "tracking")
+      throw new Error("只有追踪中的任务可以安排定期检查");
+    const due = nextCheckAt(
+      plan,
+      now,
+      minimumInterval(current.memo, current.comments),
+    );
     this.#run(
       "UPDATE tasks SET next_check_at = ?, schedule_reason = ?, needs_analysis = 0 WHERE name = ?",
       due,
@@ -387,22 +422,25 @@ export class Storage {
     this.assertCurrent(task.name, task.revision);
     if (comments.some((comment) => comment.parent !== task.name))
       throw new Error("拒绝保存其他任务评论");
-    const author = comments.filter((comment) => comment.creator === task.memo.creator);
-    const stored: StoredComment[] = author.map((comment) => {
-      const known = task.comments.find((item) => item.name === comment.name);
-      const unchanged = known && known.content === comment.content;
-      return {
-        memo: comment,
-        bodyHash: unchanged
-          ? (task.commentBodyHashes[comment.name] ?? task.bodyHash)
-          : task.bodyHash,
-      };
-    });
+    const stored: StoredComment[] = authorComments(task.memo, comments).map(
+      (comment) => {
+        const known = task.comments.find((item) => item.name === comment.name);
+        const unchanged = known && known.content === comment.content;
+        return {
+          memo: comment,
+          bodyHash: unchanged
+            ? (task.commentBodyHashes[comment.name] ?? task.bodyHash)
+            : task.bodyHash,
+        };
+      },
+    );
     const changed =
       stored.length !== task.comments.length ||
       stored.some(
         ({ memo }) =>
-          !task.comments.some((item) => item.name === memo.name && item.content === memo.content),
+          !task.comments.some(
+            (item) => item.name === memo.name && item.content === memo.content,
+          ),
       );
     const minimumChanged =
       minimumInterval(task.memo, task.comments) !==
@@ -465,7 +503,8 @@ export class Storage {
     this.assertCurrent(task.name, task.revision);
     if (!task.needsAnalysis || !task.lastInput)
       throw new Error("只有已处理任务的用户修订可以跳过抓取");
-    if (reply !== undefined && !reply.trim()) throw new Error("回复内容不能为空");
+    if (reply !== undefined && !reply.trim())
+      throw new Error("回复内容不能为空");
     const { revision, state } = task.lastInput;
     this.#tx(() => {
       this.#run(
@@ -487,7 +526,13 @@ export class Storage {
         revision,
       );
       if (reply !== undefined)
-        this.#enqueue(task, "comment", `${task.name}:reply:${task.revision}`, reply.trim(), now);
+        this.#enqueue(
+          task,
+          "comment",
+          `${task.name}:reply:${task.revision}`,
+          reply.trim(),
+          now,
+        );
     });
   }
 
@@ -514,8 +559,11 @@ export class Storage {
   }
 
   saveSnapshots(task: Task, snapshots: PageSnapshot[]): void {
-    const insert = this.#db.prepare("INSERT OR IGNORE INTO snapshots VALUES (?, ?, ?)");
-    for (const snapshot of snapshots) insert.run(snapshot.id, task.name, JSON.stringify(snapshot));
+    const insert = this.#db.prepare(
+      "INSERT OR IGNORE INTO snapshots VALUES (?, ?, ?)",
+    );
+    for (const snapshot of snapshots)
+      insert.run(snapshot.id, task.name, JSON.stringify(snapshot));
   }
 
   settle(
@@ -528,7 +576,11 @@ export class Storage {
     this.assertCurrent(task.name, task.revision);
     validateResult(result, snapshots);
     const due = result.nextCheck
-      ? nextCheckAt(result.nextCheck, now, minimumInterval(task.memo, task.comments))
+      ? nextCheckAt(
+          result.nextCheck,
+          now,
+          minimumInterval(task.memo, task.comments),
+        )
       : null;
     const state: TaskState =
       result.observation === "needs_input"
@@ -536,7 +588,10 @@ export class Storage {
         : result.observation === "satisfied"
           ? "completed"
           : "tracking";
-    const cycle = task.state === "completed" && options.reopened ? task.cycle + 1 : task.cycle;
+    const cycle =
+      task.state === "completed" && options.reopened
+        ? task.cycle + 1
+        : task.cycle;
     const isInitial = !task.lastInput;
     const history = [
       ...task.history,
@@ -546,7 +601,9 @@ export class Storage {
         notes: result.notes.trim() || result.summary,
       },
     ].slice(-5);
-    const knownSources = [...new Set([...task.knownSources, ...snapshots.map((s) => s.url)])];
+    const knownSources = [
+      ...new Set([...task.knownSources, ...snapshots.map((s) => s.url)]),
+    ];
     const lastInput: LastInput = {
       input: taskInput({ memo: task.memo, comments: task.comments }),
       revision: task.revision,
@@ -590,7 +647,10 @@ export class Storage {
           task,
           "gotify",
           `${eventId}:gotify`,
-          JSON.stringify({ title: result.notification!.title, body: description }),
+          JSON.stringify({
+            title: result.notification!.title,
+            body: description,
+          }),
           now,
         );
       } else if (result.observation === "needs_input") {
@@ -676,7 +736,10 @@ export class Storage {
   }
 
   retryDelivery(id: string, now: number): void {
-    const row = this.#get<{ attempts: number }>("SELECT attempts FROM outbox WHERE id = ?", id)!;
+    const row = this.#get<{ attempts: number }>(
+      "SELECT attempts FROM outbox WHERE id = ?",
+      id,
+    )!;
     this.#run(
       "UPDATE outbox SET attempts = attempts + 1, retry_at = ? WHERE id = ? AND state = 'pending'",
       now + retryDelay(row.attempts),

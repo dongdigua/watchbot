@@ -1,4 +1,12 @@
-import { arr, bool, nullable, obj, oneOf, str, type Static } from "@earendil-works/pi-schema";
+import {
+  arr,
+  bool,
+  nullable,
+  obj,
+  oneOf,
+  str,
+  type Static,
+} from "@earendil-works/pi-schema";
 import { normalizeCheckPlan } from "../scheduler.ts";
 import type { PageSnapshot } from "../browser/tools.ts";
 
@@ -19,7 +27,10 @@ export const resultSchema = obj({
   }),
   notification: nullable(
     obj({
-      title: str({ minLength: 1, description: "简短直接的事件标题（同时用于 Gotify 与评论首行）" }),
+      title: str({
+        minLength: 1,
+        description: "简短直接的事件标题（同时用于 Gotify 与评论首行）",
+      }),
     }),
   ),
   question: nullable(str({ minLength: 1 })),
@@ -45,7 +56,8 @@ export const resultSchema = obj({
       }),
       quote: str({
         minLength: 1,
-        description: "逐字复制该快照 markdown 输出中的连续原文，只挑最直接支撑结论的 1-2 句",
+        description:
+          "逐字复制该快照 markdown 输出中的连续原文，只挑最直接支撑结论的 1-2 句",
       }),
     }),
     {
@@ -57,7 +69,10 @@ export const resultSchema = obj({
 export type TrackingResult = Static<typeof resultSchema>;
 
 // 结果契约的唯一校验：提交工具（让模型当轮修正）与持久化（信任边界）共用。
-export function validateResult(result: TrackingResult, snapshots: PageSnapshot[]): void {
+export function validateResult(
+  result: TrackingResult,
+  snapshots: PageSnapshot[],
+): void {
   if (!result.summary.trim()) throw new Error("结论不能为空");
   if (result.observation === "needs_input") {
     if (!result.question?.trim() || result.nextCheck !== null)
@@ -66,7 +81,8 @@ export function validateResult(result: TrackingResult, snapshots: PageSnapshot[]
     throw new Error("非待补充结果不应包含问题");
   }
   if (result.observation === "satisfied") {
-    if (!result.notification?.title.trim()) throw new Error("确认结果缺少 Gotify 标题");
+    if (!result.notification?.title.trim())
+      throw new Error("确认结果缺少 Gotify 标题");
     if (!result.evidence.length || result.nextCheck !== null)
       throw new Error("确认事件必须有本轮证据，完成后不再安排检查");
   } else if (result.notification !== null) {
@@ -78,7 +94,10 @@ export function validateResult(result: TrackingResult, snapshots: PageSnapshot[]
   }
   for (const evidence of result.evidence) {
     const page = snapshots.find((item) => item.id === evidence.snapshotId);
-    if (!page) throw new Error("结果证据无效：快照 ID 不属于本轮，只能用本轮工具返回的 ID");
+    if (!page)
+      throw new Error(
+        "结果证据无效：快照 ID 不属于本轮，只能用本轮工具返回的 ID",
+      );
     if (
       page.httpStatus < 200 ||
       page.httpStatus >= 300 ||

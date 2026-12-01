@@ -1,4 +1,7 @@
-import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import {
+  Client,
+  StreamableHTTPClientTransport,
+} from "@modelcontextprotocol/client";
 import { assertAllowedUrl } from "./policy.ts";
 
 const readTools = new Set([
@@ -25,7 +28,9 @@ export async function openBrowser(
       const response = await fetch(input, {
         ...init,
         // 取消调查后仍需独立释放会话，不能让清理无限等待。
-        ...(init?.method === "DELETE" ? { signal: AbortSignal.timeout(5000) } : {}),
+        ...(init?.method === "DELETE"
+          ? { signal: AbortSignal.timeout(5000) }
+          : {}),
       });
       if (response.ok && init?.method === "POST" && !transport.sessionId) {
         const id = response.headers.get("mcp-session-id");

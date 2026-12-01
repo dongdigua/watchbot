@@ -1,20 +1,33 @@
 import { nullable, obj, oneOf, str } from "@earendil-works/pi-schema";
 import { TEST_MODE } from "../config.ts";
 import { minimumInterval, normalizeCheckPlan } from "../scheduler.ts";
-import { Agent, type AgentTool, type AgentToolResult } from "@earendil-works/pi-agent-core";
+import {
+  Agent,
+  type AgentTool,
+  type AgentToolResult,
+} from "@earendil-works/pi-agent-core";
 import type { Model } from "@earendil-works/pi-ai";
 import { stream } from "@earendil-works/pi-ai/api/openai-responses";
 import { openBrowser } from "../browser/client.ts";
 import { browserTools, type PageSnapshot } from "../browser/tools.ts";
 import { taskSources } from "../browser/policy.ts";
 import type { ModelConfig } from "../config.ts";
-import { investigationInput, investigationPrompt, type InvestigationContext } from "./prompts.ts";
+import {
+  investigationInput,
+  investigationPrompt,
+  type InvestigationContext,
+} from "./prompts.ts";
 import { resultSchema, validateResult, type TrackingResult } from "./result.ts";
 
 export type InvestigationOutcome = {
   snapshots: PageSnapshot[];
 } & (
-  | { status: "submitted"; result: TrackingResult; reviewed: boolean; reopened: boolean }
+  | {
+      status: "submitted";
+      result: TrackingResult;
+      reviewed: boolean;
+      reopened: boolean;
+    }
   | { status: "skipped"; reason: string }
   | { status: "replied"; reply: string; reason: string }
   | {
@@ -72,13 +85,16 @@ export async function investigate(
     const reviewRequired = !!(
       context.previousInput &&
       context.needsAnalysis &&
-      (completed || context.scheduledAt == null || context.scheduledAt > Date.now())
+      (completed ||
+        context.scheduledAt == null ||
+        context.scheduledAt > Date.now())
     );
 
     const finish: AgentTool<typeof resultSchema> = {
       name: "submit_result",
       label: "提交调查结果",
-      description: "提交本轮观察、快照引文和下次检查计划。提交后结束本轮，不发送任何消息。",
+      description:
+        "提交本轮观察、快照引文和下次检查计划。提交后结束本轮，不发送任何消息。",
       parameters: resultSchema,
       execute: async (_id, submitted) => {
         active();
@@ -88,7 +104,9 @@ export async function investigate(
         validateResult(submitted, snapshots);
         result = {
           ...submitted,
-          nextCheck: submitted.nextCheck && normalizeCheckPlan(submitted.nextCheck, minInterval),
+          nextCheck:
+            submitted.nextCheck &&
+            normalizeCheckPlan(submitted.nextCheck, minInterval),
         };
         return {
           content: [{ type: "text", text: "结果已接收，本轮结束" }],
@@ -101,7 +119,12 @@ export async function investigate(
     let tools: AgentTool[] = [finish];
     async function investigationTools(): Promise<AgentTool[]> {
       if (!sources.urls.length) return [finish];
-      browser = await openBrowser(browserEndpoint, new Set(sources.hostnames), active, signal);
+      browser = await openBrowser(
+        browserEndpoint,
+        new Set(sources.hostnames),
+        active,
+        signal,
+      );
       const adapter = browserTools(browser);
       snapshots = adapter.snapshots;
       return [...adapter.tools, finish];
@@ -118,7 +141,8 @@ export async function investigate(
             reply: nullable(
               str({
                 minLength: 1,
-                description: "action 为 reply 时给用户的简短回答；其他 action 为 null",
+                description:
+                  "action 为 reply 时给用户的简短回答；其他 action 为 null",
               }),
             ),
           })
@@ -144,7 +168,8 @@ export async function investigate(
           const action = decision.action;
           const replyText = "reply" in decision ? decision.reply : null;
           if (action === "reply") {
-            if (!replyText?.trim()) throw new Error("reply 动作必须提供回复内容");
+            if (!replyText?.trim())
+              throw new Error("reply 动作必须提供回复内容");
             replied = { reply: replyText.trim(), reason: decision.reason };
           } else if (replyText !== null) {
             throw new Error("仅 reply 动作可以提供回复内容");
@@ -224,7 +249,10 @@ export async function investigate(
     });
     if (onLog)
       agent.subscribe((event) => {
-        if (event.type === "tool_execution_end" && event.toolName === "submit_result") {
+        if (
+          event.type === "tool_execution_end" &&
+          event.toolName === "submit_result"
+        ) {
           const submission = event.result as AgentToolResult<unknown>;
           onLog("result_submission", {
             status: event.isError ? "rejected" : "accepted",
@@ -237,10 +265,12 @@ export async function investigate(
           });
           return;
         }
-        if (event.type !== "message_end" || event.message.role !== "assistant") return;
+        if (event.type !== "message_end" || event.message.role !== "assistant")
+          return;
         const content: Record<string, unknown>[] = [];
         for (const block of event.message.content)
-          if (block.type === "text") content.push({ type: "text", text: block.text });
+          if (block.type === "text")
+            content.push({ type: "text", text: block.text });
           else if (block.type === "toolCall" && block.name !== "submit_result")
             content.push({
               type: "toolCall",
@@ -265,9 +295,15 @@ export async function investigate(
         failure = "browser_cleanup";
       }
   }
-  if (!failure && skippedReason) return { status: "skipped", reason: skippedReason, snapshots };
+  if (!failure && skippedReason)
+    return { status: "skipped", reason: skippedReason, snapshots };
   if (!failure && replied)
-    return { status: "replied", reply: replied.reply, reason: replied.reason, snapshots };
+    return {
+      status: "replied",
+      reply: replied.reply,
+      reason: replied.reason,
+      snapshots,
+    };
   if (failure || !result)
     return {
       status: "failed",

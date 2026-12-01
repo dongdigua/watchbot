@@ -15,7 +15,8 @@ const privateLogValues = [
     try {
       if (name.endsWith("URL")) {
         const url = new URL(value);
-        if (["http:", "https:"].includes(url.protocol)) return [value, url.origin];
+        if (["http:", "https:"].includes(url.protocol))
+          return [value, url.origin];
       }
     } catch {
       // 配置错误由启动校验报告。
@@ -25,7 +26,10 @@ const privateLogValues = [
   .sort((a, b) => b.length - a.length);
 
 function redact(text: string): string {
-  return privateLogValues.reduce((value, secret) => value.replaceAll(secret, "[REDACTED]"), text);
+  return privateLogValues.reduce(
+    (value, secret) => value.replaceAll(secret, "[REDACTED]"),
+    text,
+  );
 }
 
 function formatValue(value: unknown): string {
@@ -40,8 +44,13 @@ function formatValue(value: unknown): string {
     .replaceAll("\n", "\n    ");
 }
 
-export function log(event: string, details: Record<string, unknown> = {}): void {
-  const fields = Object.entries(details).filter(([, value]) => value !== undefined);
+export function log(
+  event: string,
+  details: Record<string, unknown> = {},
+): void {
+  const fields = Object.entries(details).filter(
+    ([, value]) => value !== undefined,
+  );
   const summary = fields
     .filter(([, value]) => value === null || typeof value !== "object")
     .map(
@@ -57,7 +66,9 @@ export function log(event: string, details: Record<string, unknown> = {}): void 
           ? `  text: ${formatValue(block.text)}`
           : `  tool ${block.name} ${formatValue(block.arguments)}`,
       );
-    return Object.entries(value).map(([name, item]) => `  ${key}.${name}: ${formatValue(item)}`);
+    return Object.entries(value).map(
+      ([name, item]) => `  ${key}.${name}: ${formatValue(item)}`,
+    );
   });
   const message = [
     `${new Date().toISOString()} ${event}${summary ? ` ${summary}` : ""}`,

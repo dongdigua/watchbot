@@ -34,7 +34,8 @@ export function browserTools(browser: Browser) {
     navigation = undefined;
     const result = await call("goto", args);
     // v2 把 structuredContent 收窄为未知形状，取值前自行收窄。
-    const structured = result.structuredContent as Record<string, unknown> | undefined;
+    const structured = result.structuredContent as
+      Record<string, unknown> | undefined;
     const status = structured?.httpStatus;
     const url = structured?.url;
     if (
@@ -70,9 +71,17 @@ export function browserTools(browser: Browser) {
             };
           delete args.url;
         }
-        const before = tool.name === "markdown" ? text(await call("getUrl", {})).trim() : undefined;
+        const before =
+          tool.name === "markdown"
+            ? text(await call("getUrl", {})).trim()
+            : undefined;
         result = await call(tool.name, args);
-        if (tool.name === "markdown" && !result.isError && navigation && !args.alternate) {
+        if (
+          tool.name === "markdown" &&
+          !result.isError &&
+          navigation &&
+          !args.alternate
+        ) {
           const after = text(await call("getUrl", {})).trim();
           const body = text(result);
           // 失败抓取也留作来源记录，但只有有效页面才暴露可引用快照 ID。

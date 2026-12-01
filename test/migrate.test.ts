@@ -72,18 +72,26 @@ test("独立迁移脚本把旧 8 表库合并到 tasks 内联状态并保持幂�
       hash TEXT NOT NULL, body_hash TEXT NOT NULL, processed_revision INTEGER
     );
   `);
-  db.prepare("INSERT INTO scope VALUES (1, ?, ?, ?)").run(scope.space, scope.author, scope.robot);
-  db.prepare("INSERT INTO tasks VALUES (?, ?, ?, 1, 'completed', 1, 0, ?, ?, NULL, '完成')").run(
+  db.prepare("INSERT INTO scope VALUES (1, ?, ?, ?)").run(
+    scope.space,
+    scope.author,
+    scope.robot,
+  );
+  db.prepare(
+    "INSERT INTO tasks VALUES (?, ?, ?, 1, 'completed', 1, 0, ?, ?, NULL, '完成')",
+  ).run(
     memo.name,
     JSON.stringify(memo),
     "hash-1",
     JSON.stringify(["https://example.com/product"]),
     JSON.stringify(["example.com"]),
   );
-  db.prepare("INSERT INTO goals VALUES (?, 'goal-uuid-1', '等正式开售', 1)").run(memo.name);
-  db.prepare("INSERT INTO runs VALUES ('run-1', ?, 1, 'finished', 1000, 2000, NULL, NULL)").run(
-    memo.name,
-  );
+  db.prepare(
+    "INSERT INTO goals VALUES (?, 'goal-uuid-1', '等正式开售', 1)",
+  ).run(memo.name);
+  db.prepare(
+    "INSERT INTO runs VALUES ('run-1', ?, 1, 'finished', 1000, 2000, NULL, NULL)",
+  ).run(memo.name);
   db.prepare("INSERT INTO observations VALUES ('run-1', ?)").run(
     JSON.stringify({
       goal: "等正式开售",
@@ -104,10 +112,18 @@ test("独立迁移脚本把旧 8 表库合并到 tasks 内联状态并保持幂�
     ["memos/bot", scope.robot],
     ["memos/author", scope.author],
   ]) {
-    db.prepare("INSERT INTO comments VALUES (?, ?, ?, 'h', 'hash-1', NULL)").run(
+    db.prepare(
+      "INSERT INTO comments VALUES (?, ?, ?, 'h', 'hash-1', NULL)",
+    ).run(
       name,
       memo.name,
-      JSON.stringify({ ...memo, name, parent: memo.name, creator, content: `${creator} 评论` }),
+      JSON.stringify({
+        ...memo,
+        name,
+        parent: memo.name,
+        creator,
+        content: `${creator} 评论`,
+      }),
     );
   }
   db.prepare("INSERT INTO snapshots VALUES ('s1', 'run-1', ?)").run(
@@ -195,7 +211,9 @@ test("独立迁移脚本把旧 8 表库合并到 tasks 内联状态并保持幂�
     3000,
   );
   assert.equal(
-    storage.dueDeliveries(3000).filter((delivery) => delivery.channel === "gotify").length,
+    storage
+      .dueDeliveries(3000)
+      .filter((delivery) => delivery.channel === "gotify").length,
     0,
   );
 });

@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import { loadModelConfig, TEST_MODE } from "./config.ts";
 import { MemosClient, MemosError, type TrackingScope } from "./memos/client.ts";
-import { prepareTask, syncTasks } from "./memos/sync.ts";
+import { prepareTask } from "./memos/sync.ts";
 import { retryDelay, Storage, type Task } from "./storage.ts";
 import { investigate } from "./tracking/run.ts";
 import { GotifyClient, deliverPending } from "./delivery.ts";
@@ -14,11 +14,19 @@ const TICK = 1000;
 async function main(): Promise<void> {
   const model = loadModelConfig();
   startupStage = "memos_config";
-  const memos = new MemosClient(process.env.MEMOS_URL ?? "", process.env.MEMOS_API_KEY ?? "");
+  const memos = new MemosClient(
+    process.env.MEMOS_URL ?? "",
+    process.env.MEMOS_API_KEY ?? "",
+  );
   startupStage = "gotify_config";
-  const gotify = new GotifyClient(process.env.GOTIFY_URL ?? "", process.env.GOTIFY_API_KEY ?? "");
+  const gotify = new GotifyClient(
+    process.env.GOTIFY_URL ?? "",
+    process.env.GOTIFY_API_KEY ?? "",
+  );
   startupStage = "browser_config";
-  const endpoint = new URL(process.env.LIGHTPANDA_MCP_URL ?? "http://127.0.0.1:8000/mcp");
+  const endpoint = new URL(
+    process.env.LIGHTPANDA_MCP_URL ?? "http://127.0.0.1:8000/mcp",
+  );
   startupStage = "storage";
   const storage = new Storage("data/tracker.sqlite");
   const controller = new AbortController();
@@ -31,20 +39,25 @@ async function main(): Promise<void> {
     const scope: TrackingScope = await memos.discoverScope(signal);
     storage.bindScope(scope);
     startupStage = "running";
-    const prepare = (name: string) => prepareTask(storage, memos, scope, name, Date.now(), signal);
+    const prepare = (name: string) =>
+      prepareTask(storage, memos, scope, name, Date.now(), signal);
 
     let syncFailures = 0;
     let nextSync = 0;
     async function synchronize(): Promise<void> {
       try {
-        await syncTasks(storage, memos, scope, Date.now(), signal);
+        // 只有列表完整成功才提交；缺失任务在 applySnapshot 内统一停用。
+        const memosInSpace = await memos.listTasks(scope, signal);
+        signal.throwIfAborted();
+        storage.applySnapshot(memosInSpace, Date.now());
         for (const task of storage.listTasks()) {
           if (task.state !== "inactive") await prepare(task.name);
         }
         syncFailures = 0;
         nextSync = Date.now() + SYNC_INTERVAL;
         log("synced", {
-          tasks: storage.listTasks().filter((task) => task.state !== "inactive").length,
+          tasks: storage.listTasks().filter((task) => task.state !== "inactive")
+            .length,
         });
       } catch (error) {
         const retryInMs = retryDelay(syncFailures++);
@@ -108,7 +121,8 @@ async function main(): Promise<void> {
         endpoint,
         () => storage.assertCurrent(task.name, task.revision),
         signal,
-        (event, details) => log(event, { task: task.name, revision: task.revision, ...details }),
+        (event, details) =>
+          log(event, { task: task.name, revision: task.revision, ...details }),
       );
       if (outcome.status === "failed") {
         log("investigation_failed", {
@@ -193,9 +207,15 @@ async function main(): Promise<void> {
           error: error instanceof Error ? error.message : "未知错误",
         });
       }
-      await deliverPending(storage, memos, gotify, scope, prepare, signal, log).catch(() =>
-        log("operation_retry"),
-      );
+      await deliverPending(
+        storage,
+        memos,
+        gotify,
+        scope,
+        prepare,
+        signal,
+        log,
+      ).catch(() => log("operation_retry"));
       try {
         await sleep(TICK, undefined, { signal });
       } catch {

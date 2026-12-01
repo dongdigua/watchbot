@@ -23,14 +23,19 @@ export function migrateDatabase(path: string): {
     try {
       const tables = new Set(
         (
-          db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as {
+          db
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+            .all() as {
             name: string;
           }[]
         ).map((row) => row.name),
       );
-      if (!tables.has("tasks")) throw new Error("数据库缺少 tasks 表，请确认路径正确");
+      if (!tables.has("tasks"))
+        throw new Error("数据库缺少 tasks 表，请确认路径正确");
       const columns = new Set(
-        (db.prepare("PRAGMA table_info(tasks)").all() as { name: string }[]).map((row) => row.name),
+        (
+          db.prepare("PRAGMA table_info(tasks)").all() as { name: string }[]
+        ).map((row) => row.name),
       );
       // 新结构与旧结构的区别：内联状态列，且不再有 verified。
       const rebuilt = !columns.has("comments") || columns.has("verified");
@@ -48,7 +53,12 @@ export function migrateDatabase(path: string): {
       if (tables.has("task_inputs"))
         for (const row of db
           .prepare("SELECT task, input, revision, state FROM task_inputs")
-          .all() as { task: string; input: string; revision: number; state: TaskState }[])
+          .all() as {
+          task: string;
+          input: string;
+          revision: number;
+          state: TaskState;
+        }[])
           inputs.set(row.task, {
             input: JSON.parse(row.input),
             revision: row.revision,
@@ -65,12 +75,17 @@ export function migrateDatabase(path: string): {
           )
           .all() as { task: string; result: string; started_at: number }[]) {
           const parsed = JSON.parse(row.result) as Record<string, unknown>;
-          const summary = typeof parsed.summary === "string" ? parsed.summary : "";
-          const notes = typeof parsed.notes === "string" ? parsed.notes.trim() : "";
+          const summary =
+            typeof parsed.summary === "string" ? parsed.summary : "";
+          const notes =
+            typeof parsed.notes === "string" ? parsed.notes.trim() : "";
           const list = histories.get(row.task) ?? [];
           list.push({
             checkedAt: new Date(row.started_at).toISOString(),
-            observation: typeof parsed.observation === "string" ? parsed.observation : "uncertain",
+            observation:
+              typeof parsed.observation === "string"
+                ? parsed.observation
+                : "uncertain",
             notes: notes || summary,
           });
           histories.set(row.task, list.slice(-5));
@@ -80,9 +95,11 @@ export function migrateDatabase(path: string): {
       const knownSources = new Map<string, string[]>();
       if (tables.has("snapshots")) {
         const snapshotColumns = new Set(
-          (db.prepare("PRAGMA table_info(snapshots)").all() as { name: string }[]).map(
-            (row) => row.name,
-          ),
+          (
+            db.prepare("PRAGMA table_info(snapshots)").all() as {
+              name: string;
+            }[]
+          ).map((row) => row.name),
         );
         const rows = snapshotColumns.has("run")
           ? (db
@@ -106,10 +123,18 @@ export function migrateDatabase(path: string): {
         }
       }
 
-      const tasks = db.prepare("SELECT * FROM tasks").all() as Record<string, unknown>[];
-      const commentsByTask = new Map<string, { memo: Memo; bodyHash: string }[]>();
+      const tasks = db.prepare("SELECT * FROM tasks").all() as Record<
+        string,
+        unknown
+      >[];
+      const commentsByTask = new Map<
+        string,
+        { memo: Memo; bodyHash: string }[]
+      >();
       if (tables.has("comments")) {
-        for (const row of db.prepare("SELECT task, memo, body_hash FROM comments").all() as {
+        for (const row of db
+          .prepare("SELECT task, memo, body_hash FROM comments")
+          .all() as {
           task: string;
           memo: string;
           body_hash: string;
@@ -161,7 +186,9 @@ export function migrateDatabase(path: string): {
           String(task.urls),
           String(task.hostnames),
           JSON.stringify(commentsByTask.get(String(task.name)) ?? []),
-          inputs.has(String(task.name)) ? JSON.stringify(inputs.get(String(task.name))) : null,
+          inputs.has(String(task.name))
+            ? JSON.stringify(inputs.get(String(task.name)))
+            : null,
           JSON.stringify(histories.get(String(task.name)) ?? []),
           JSON.stringify(knownSources.get(String(task.name)) ?? []),
           0,
@@ -176,7 +203,9 @@ export function migrateDatabase(path: string): {
           id TEXT PRIMARY KEY, task TEXT NOT NULL REFERENCES tasks(name), data TEXT NOT NULL
         );
       `);
-      const insertSnapshot = db.prepare("INSERT OR IGNORE INTO snapshots_next VALUES (?, ?, ?)");
+      const insertSnapshot = db.prepare(
+        "INSERT OR IGNORE INTO snapshots_next VALUES (?, ?, ?)",
+      );
       for (const snapshot of snapshots)
         insertSnapshot.run(snapshot.id, snapshot.task, snapshot.data);
       if (tables.has("snapshots")) db.exec("DROP TABLE snapshots");
@@ -189,13 +218,22 @@ export function migrateDatabase(path: string): {
           id: string;
         }[])
           for (const channel of ["comment", "gotify"])
-            db.prepare("UPDATE OR IGNORE outbox SET dedup_key = ? WHERE dedup_key = ?").run(
+            db.prepare(
+              "UPDATE OR IGNORE outbox SET dedup_key = ? WHERE dedup_key = ?",
+            ).run(
               `${goal.task}:1:satisfied:${channel}`,
               `${goal.task}:${goal.id}:satisfied:${channel}`,
             );
 
       const droppedTables: string[] = [];
-      for (const legacy of ["events", "goals", "observations", "task_inputs", "comments", "runs"]) {
+      for (const legacy of [
+        "events",
+        "goals",
+        "observations",
+        "task_inputs",
+        "comments",
+        "runs",
+      ]) {
         if (!tables.has(legacy)) continue;
         db.exec(`DROP TABLE ${legacy}`);
         droppedTables.push(legacy);
@@ -205,8 +243,14 @@ export function migrateDatabase(path: string): {
       return {
         rebuilt: true,
         migratedInputs: inputs.size,
-        migratedComments: [...commentsByTask.values()].reduce((sum, list) => sum + list.length, 0),
-        migratedHistory: [...histories.values()].reduce((sum, list) => sum + list.length, 0),
+        migratedComments: [...commentsByTask.values()].reduce(
+          (sum, list) => sum + list.length,
+          0,
+        ),
+        migratedHistory: [...histories.values()].reduce(
+          (sum, list) => sum + list.length,
+          0,
+        ),
         migratedSnapshots: snapshots.length,
         droppedTables,
       };

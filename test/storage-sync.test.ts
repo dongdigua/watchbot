@@ -4,8 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Storage } from "../src/storage.ts";
-import { prepareTask, syncTasks, type TaskClient } from "../src/memos/sync.ts";
-import { MemosError, type Memo, type TrackingScope } from "../src/memos/client.ts";
+import { prepareTask, type TaskClient } from "../src/memos/sync.ts";
+import {
+  MemosError,
+  type Memo,
+  type TrackingScope,
+} from "../src/memos/client.ts";
 
 const scope: TrackingScope = {
   space: "spaces/track",
@@ -21,6 +25,15 @@ function client(overrides: Partial<TaskClient>): TaskClient {
     setCommentPermissions: async (_scope, comment) => comment,
     ...overrides,
   };
+}
+
+/** 与 main.ts 的同步一致：只有列表完整成功才提交，缺失任务由 applySnapshot 停用。 */
+async function sync(
+  storage: Storage,
+  c: TaskClient,
+  now: number,
+): Promise<void> {
+  storage.applySnapshot(await c.listTasks(scope), now);
 }
 
 const memo: Memo = {
@@ -59,7 +72,10 @@ test("任务持久化修订与授权，重启后不能自动改选范围", (t) =
   const restored = new Storage(path);
   t.after(() => restored.close());
   restored.bindScope({ ...scope });
-  assert.throws(() => restored.bindScope({ ...scope, author: "users/other" }), /询问用户/);
+  assert.throws(
+    () => restored.bindScope({ ...scope, author: "users/other" }),
+    /询问用户/,
+  );
   assert.equal(restored.getTask(memo.name)?.state, "tracking");
   assert.equal(restored.getTask(memo.name)?.nextCheckAt, 1000);
   restored.applySnapshot([memo], 2000);
@@ -70,7 +86,10 @@ test("正文变化更新修订；控制字段与显示元数据变化只同步�
   const storage = database();
   t.after(() => storage.close());
   storage.applySnapshot([{ ...memo, tags: ["track", "track/sub"] }], 1000);
-  assert.deepEqual(storage.applySnapshot([{ ...memo, tags: [], updateTime: "new" }], 2000), []);
+  assert.deepEqual(
+    storage.applySnapshot([{ ...memo, tags: [], updateTime: "new" }], 2000),
+    [],
+  );
   assert.equal(storage.getTask(memo.name)?.revision, 1);
   assert.equal(storage.getTask(memo.name)?.nextCheckAt, 1000);
   assert.deepEqual(storage.getTask(memo.name)?.memo.tags, []);
@@ -103,7 +122,10 @@ test("同步集合原子提交；非法或重复项目使全部回滚，完整�
   );
   assert.equal(storage.getTask(memo.name)?.revision, 1);
   assert.deepEqual(storage.getTask(memo.name)?.hostnames, ["example.com"]);
-  assert.throws(() => storage.applySnapshot([revision, revision], 2000), /重复任务/);
+  assert.throws(
+    () => storage.applySnapshot([revision, revision], 2000),
+    /重复任务/,
+  );
   assert.equal(storage.getTask(memo.name)?.revision, 1);
   assert.deepEqual(storage.applySnapshot([], 3000), [memo.name]);
   assert.equal(storage.getTask(memo.name)?.state, "inactive");
@@ -123,7 +145,10 @@ test("缺少有效来源进入待补充，加入来源后恢复；评论不作�
   assert.equal(storage.getTask(memo.name)?.nextCheckAt, null);
   storage.applySnapshot([memo], 2000);
   assert.equal(storage.getTask(memo.name)?.state, "tracking");
-  assert.throws(() => storage.observe({ ...memo, parent: "memos/parent" }, 3000), /绑定范围/);
+  assert.throws(
+    () => storage.observe({ ...memo, parent: "memos/parent" }, 3000),
+    /绑定范围/,
+  );
 });
 
 test("动作前重读正文与作者评论：改动立即推进修订，机器人和其他作者评论不参与", async (t) => {
@@ -137,8 +162,12 @@ test("动作前重读正文与作者评论：改动立即推进修订，机器�
     creator: scope.robot,
     content: "机器人结论",
   };
-  const strangerComment = { ...botComment, name: "memos/stranger", creator: "users/other" };
-  const sync = () =>
+  const strangerComment = {
+    ...botComment,
+    name: "memos/stranger",
+    creator: "users/other",
+  };
+  const prepare = () =>
     prepareTask(
       storage,
       client({
@@ -149,8 +178,8 @@ test("动作前重读正文与作者评论：改动立即推进修订，机器�
       memo.name,
       1000,
     );
-  await syncTasks(storage, client({}), scope, 1000);
-  const prepared = await sync();
+  await sync(storage, client({}), 1000);
+  const prepared = await prepare();
   assert.equal(prepared?.comments.length, 0, "只保存原作者评论");
   assert.equal(storage.getTask(memo.name)?.revision, 1);
 
@@ -162,7 +191,10 @@ test("动作前重读正文与作者评论：改动立即推进修订，机器�
   };
   const changed = await prepareTask(
     storage,
-    client({ getTask: async () => current, listComments: async () => [authorComment] }),
+    client({
+      getTask: async () => current,
+      listComments: async () => [authorComment],
+    }),
     scope,
     memo.name,
     2000,
@@ -181,25 +213,34 @@ test("动作前重读正文与作者评论：改动立即推进修订，机器�
   );
   assert.deepEqual(revalidated?.hostnames, ["new.example"]);
   assert.throws(() => storage.assertCurrent(memo.name, 2), /修订已失效/);
-  await assert.rejects(prepareTask(storage, client({}), scope, "memos/unbound", 4000), /未绑定/);
+  await assert.rejects(
+    prepareTask(storage, client({}), scope, "memos/unbound", 4000),
+    /未绑定/,
+  );
 });
 
 test("重读的 403、404 与无效范围停用任务，暂时故障保留任务并抛出", async (t) => {
   for (const status of [404, 403, 503]) {
     const storage = database();
     t.after(() => storage.close());
-    await syncTasks(storage, client({}), scope, 1000);
+    await sync(storage, client({}), 1000);
     const failing = client({
       getTask: async () => {
         throw new MemosError(status);
       },
     });
     if (status === 503) {
-      await assert.rejects(prepareTask(storage, failing, scope, memo.name, 2000), MemosError);
+      await assert.rejects(
+        prepareTask(storage, failing, scope, memo.name, 2000),
+        MemosError,
+      );
       assert.equal(storage.getTask(memo.name)?.state, "tracking");
       assert.equal(storage.getTask(memo.name)?.revision, 1);
     } else {
-      assert.equal(await prepareTask(storage, failing, scope, memo.name, 2000), undefined);
+      assert.equal(
+        await prepareTask(storage, failing, scope, memo.name, 2000),
+        undefined,
+      );
       assert.equal(storage.getTask(memo.name)?.state, "inactive");
     }
   }
@@ -208,7 +249,7 @@ test("重读的 403、404 与无效范围停用任务，暂时故障保留任务
 test("机器人自有评论按实际差异同步权限，单条 404 不阻塞其余评论", async (t) => {
   const storage = database();
   t.after(() => storage.close());
-  await syncTasks(storage, client({}), scope, 1000);
+  await sync(storage, client({}), 1000);
   const shared = {
     ...memo,
     name: "memos/bot-ok",
@@ -247,12 +288,12 @@ test("列表同步失败不伪装成任务删除，恢复后保留原计划", as
       return [memo];
     },
   });
-  await syncTasks(storage, flaky, scope, 1000);
+  await sync(storage, flaky, 1000);
   failure = true;
-  await assert.rejects(syncTasks(storage, flaky, scope, 2000), /503/);
+  await assert.rejects(sync(storage, flaky, 2000), /503/);
   assert.equal(storage.getTask(memo.name)?.state, "tracking");
   assert.equal(storage.getTask(memo.name)?.revision, 1);
   failure = false;
-  await syncTasks(storage, flaky, scope, 3000);
+  await sync(storage, flaky, 3000);
   assert.equal(storage.assertCurrent(memo.name, 1).nextCheckAt, 1000);
 });

@@ -1,6 +1,10 @@
 import type { Memo } from "../memos/client.ts";
 import { minimumInterval } from "../scheduler.ts";
-import { assertAllowedUrl, taskSources } from "../browser/policy.ts";
+import {
+  assertAllowedUrl,
+  authorComments,
+  taskSources,
+} from "../browser/policy.ts";
 
 export const investigationPrompt = `你是长期事件追踪助手。每轮只调查一个任务，笔记正文与原作者评论（含其中的条件、线索与链接）共同定义任务目标。
 理解用户等待的事件与完成条件；原作者的新评论可以补充线索、调整条件或更换目标，不要求修改正文；意图含糊、来源不足或无法确定当前要求时提交 needs_input 和简短问题，不要自行扩展目标。
@@ -47,37 +51,46 @@ export interface InvestigationContext {
   scheduledAt?: number | null;
 }
 
-export function taskInput(context: Pick<InvestigationContext, "memo" | "comments">): TaskInput {
+export function taskInput(
+  context: Pick<InvestigationContext, "memo" | "comments">,
+): TaskInput {
   return {
     body: context.memo.content,
-    authorComments: (context.comments ?? [])
-      .filter(
-        (comment) =>
-          comment.creator === context.memo.creator && comment.parent === context.memo.name,
-      )
-      .map((comment) => ({
+    authorComments: authorComments(context.memo, context.comments).map(
+      (comment) => ({
         uid: comment.name,
         content: comment.content,
         updateTime: comment.updateTime,
-      })),
+      }),
+    ),
   };
 }
 
-export function investigationInput(context: InvestigationContext, now: number): string {
+export function investigationInput(
+  context: InvestigationContext,
+  now: number,
+): string {
   const sources = taskSources(context.memo, context.comments);
   const allowed = new Set(sources.hostnames);
   const input = taskInput(context);
   const previous = new Map(
-    (context.previousInput?.authorComments ?? []).map((comment) => [comment.uid, comment.content]),
+    (context.previousInput?.authorComments ?? []).map((comment) => [
+      comment.uid,
+      comment.content,
+    ]),
   );
   const annotated = input.authorComments.map((comment) => ({
     uid: comment.uid,
     content: comment.content,
     updateTime: comment.updateTime,
     ...(context.commentBodyHashes?.[comment.uid] !== undefined &&
-      context.commentBodyHashes[comment.uid] !== context.bodyHash && { fromPreviousBody: true }),
+      context.commentBodyHashes[comment.uid] !== context.bodyHash && {
+        fromPreviousBody: true,
+      }),
   }));
-  const newComments = annotated.filter((comment) => previous.get(comment.uid) !== comment.content);
+  const newComments = annotated.filter(
+    (comment) => previous.get(comment.uid) !== comment.content,
+  );
   const previousComments = annotated.filter(
     (comment) => previous.get(comment.uid) === comment.content,
   );
