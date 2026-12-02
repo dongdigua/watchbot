@@ -8,16 +8,14 @@ import { migrateDatabase } from "../src/migrate.ts";
 import { Storage } from "../src/storage.ts";
 import type { Memo, TrackingScope } from "../src/memos/client.ts";
 
-const scope: TrackingScope = {
-  space: "spaces/track",
-  author: "users/owner",
-  robot: "users/bot",
-};
+const space = "spaces/track";
+const author = "users/owner";
+const scope: TrackingScope = { robot: "users/bot", spaces: [space] };
 
 const memo: Memo = {
   name: "memos/legacy",
-  creator: scope.author,
-  space: scope.space,
+  creator: author,
+  space: space,
   content: "等正式开售 https://example.com/product",
   visibility: "SPACE",
   state: "NORMAL",
@@ -73,8 +71,8 @@ test("独立迁移脚本把旧 8 表库合并到 tasks 内联状态并保持幂�
     );
   `);
   db.prepare("INSERT INTO scope VALUES (1, ?, ?, ?)").run(
-    scope.space,
-    scope.author,
+    space,
+    author,
     scope.robot,
   );
   db.prepare(
@@ -110,7 +108,7 @@ test("独立迁移脚本把旧 8 表库合并到 tasks 内联状态并保持幂�
   );
   for (const [name, creator] of [
     ["memos/bot", scope.robot],
-    ["memos/author", scope.author],
+    ["memos/author", author],
   ]) {
     db.prepare(
       "INSERT INTO comments VALUES (?, ?, ?, 'h', 'hash-1', NULL)",
@@ -167,6 +165,8 @@ test("独立迁移脚本把旧 8 表库合并到 tasks 内联状态并保持幂�
 
   const storage = new Storage(path);
   t.after(() => storage.close());
+  // 旧版单 Space 范围（space + author 列）已原地升级，旧任务仍属绑定范围
+  storage.observe(memo, 1);
   storage.bindScope(scope);
   const task = storage.getTask(memo.name)!;
   assert.equal(task.cycle, 1);
@@ -174,7 +174,7 @@ test("独立迁移脚本把旧 8 表库合并到 tasks 内联状态并保持幂�
   const ctx = storage.context(task);
   assert.equal(ctx.previousInput?.body, memo.content);
   assert.equal(ctx.comments?.length, 1, "机器人评论不进入任务状态");
-  assert.equal(ctx.comments?.[0].creator, scope.author);
+  assert.equal(ctx.comments?.[0].creator, author);
   assert.deepEqual(ctx.knownSources, ["https://example.com/product"]);
   assert.deepEqual(ctx.history, [
     {

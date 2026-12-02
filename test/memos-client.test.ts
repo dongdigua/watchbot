@@ -9,15 +9,13 @@ import {
   type TrackingScope,
 } from "../src/memos/client.ts";
 
-const scope: TrackingScope = {
-  space: "spaces/track",
-  author: "users/owner",
-  robot: "users/bot",
-};
+const space = "spaces/track";
+const author = "users/owner";
+const scope: TrackingScope = { robot: "users/bot", spaces: [space] };
 const task = {
   name: "memos/product",
-  creator: scope.author,
-  space: scope.space,
+  creator: author,
+  space: space,
   content: "等正式发售 https://example.com/product",
   visibility: "SPACE",
   state: "NORMAL",
@@ -63,65 +61,62 @@ function identity(url: URL): Reply {
     };
   if (url.pathname === "/api/spaces")
     return {
-      body: { spaces: [{ name: scope.space, currentUserRole: "USER" }] },
-    };
-  if (url.pathname === "/api/spaces/track/members")
-    return {
       body: {
-        spaceMembers: [
-          { user: scope.robot, role: "USER" },
-          { user: scope.author, role: "ADMIN" },
+        spaces: [
+          { name: space, currentUserRole: "USER" },
+          { name: "spaces/other", currentUserRole: "USER" },
+          { name: "spaces/guest", currentUserRole: "GUEST" },
         ],
       },
     };
   throw new Error("意外请求");
 }
 
-test("通过机器人身份、Space 和成员确定范围，不请求任何笔记", async (t) => {
+test("发现机器人以 Space User 身份加入的全部 Space，不请求任何笔记", async (t) => {
   const { client, requests } = await fixture(t, (url, req) => {
     assert.equal(req.headers.authorization, "Bearer test-secret");
     return identity(url);
   });
-  assert.deepEqual(await client.discoverScope(), scope);
+  assert.deepEqual(await client.discoverScope(), {
+    robot: scope.robot,
+    spaces: ["spaces/other", space],
+  });
   assert.deepEqual(
     requests.map((url) => url.pathname),
-    ["/api/auth/me", "/api/spaces", "/api/spaces/track/members"],
+    ["/api/auth/me", "/api/spaces"],
   );
 });
 
-test("多 Space、多作者、管理员机器人和缺少成员身份时不猜测范围", async (t) => {
-  for (const kind of ["spaces", "authors", "admin", "membership"]) {
+test("管理员机器人、无可跟踪 Space 和畸形响应不猜测范围", async (t) => {
+  for (const kind of ["admin", "empty", "guest", "malformed"]) {
     const { client } = await fixture(t, (url) => {
-      if (kind === "spaces" && url.pathname === "/api/spaces")
-        return { body: { spaces: [{}, {}] } };
-      if (kind === "authors" && url.pathname.endsWith("/members"))
-        return {
-          body: {
-            spaceMembers: [
-              { user: scope.robot, role: "USER" },
-              { user: scope.author },
-              { user: "users/other" },
-            ],
-          },
-        };
       if (kind === "admin" && url.pathname === "/api/auth/me")
         return {
           body: { user: { name: scope.robot, role: "ADMIN", state: "NORMAL" } },
         };
-      if (kind === "membership" && url.pathname.endsWith("/members"))
-        return { body: { spaceMembers: [{ user: scope.author }] } };
+      if (kind === "empty" && url.pathname === "/api/spaces")
+        return { body: { spaces: [] } };
+      if (kind === "guest" && url.pathname === "/api/spaces")
+        return {
+          body: { spaces: [{ name: space, currentUserRole: "GUEST" }] },
+        };
+      if (kind === "malformed" && url.pathname === "/api/spaces")
+        return { body: { spaces: [{}] } };
       return identity(url);
     });
-    await assert.rejects(client.discoverScope(), /用户指定|普通账户|成员身份/);
+    await assert.rejects(
+      client.discoverScope(),
+      /普通账户|没有以 Space User 身份加入|资源标识无效/,
+    );
   }
 });
 
-test("每页均限制 Space 和作者；不按标签筛选，完整分页后才返回有效顶层任务", async (t) => {
+test("每页均限制 Space 并排除机器人自有笔记；不按标签筛选，完整分页后才返回有效顶层任务", async (t) => {
   const { client, requests } = await fixture(t, (url) => {
     assert.equal(url.pathname, "/api/memos");
     assert.equal(
       url.searchParams.get("filter"),
-      'space == "spaces/track" && creator == "users/owner" && parent == null',
+      'space == "spaces/track" && parent == null',
     );
     assert.equal(url.searchParams.get("state"), "NORMAL");
     if (!url.searchParams.get("pageToken"))
@@ -133,6 +128,7 @@ test("每页均限制 Space 和作者；不按标签筛选，完整分页后才�
           { ...task, name: "memos/comment", parent: task.name },
           { ...task, name: "memos/other-space", space: "spaces/other" },
           { ...task, name: "memos/other-author", creator: "users/other" },
+          { ...task, name: "memos/robot-note", creator: scope.robot },
           {
             ...task,
             name: "memos/hierarchical-tag",
@@ -150,9 +146,10 @@ test("每页均限制 Space 和作者；不按标签筛选，完整分页后才�
     };
   });
   assert.deepEqual(
-    (await client.listTasks(scope)).map((memo) => memo.name),
+    (await client.listTasks(scope, space)).map((memo) => memo.name),
     [
       task.name,
+      "memos/other-author",
       "memos/hierarchical-tag",
       "memos/unrelated-tag",
       "memos/omitted-tags",
@@ -161,6 +158,27 @@ test("每页均限制 Space 和作者；不按标签筛选，完整分页后才�
     ],
   );
   assert.equal(requests.length, 2);
+});
+
+test("按 Space 列出：单个 Space 的失败不污染其他 Space 的结果", async (t) => {
+  const { client, requests } = await fixture(t, (url) => {
+    const filter = url.searchParams.get("filter") ?? "";
+    if (filter.includes("spaces/second")) return { status: 503 };
+    assert.equal(filter, 'space == "spaces/track" && parent == null');
+    return { body: { memos: [task] } };
+  });
+  // 调用方逐 Space 处理：坏的 Space 抛出，好的 Space 照常拿到完整集合。
+  await assert.rejects(client.listTasks(scope, "spaces/second"), /HTTP 503/);
+  assert.deepEqual(
+    (await client.listTasks(scope, space)).map((memo) => memo.name),
+    [task.name],
+  );
+  assert.equal(requests.length, 2);
+  // 响应里混入其他 Space 的笔记时不得当作本次结果。
+  const { client: misplaced } = await fixture(t, () => ({
+    body: { memos: [{ ...task, space: "spaces/other" }] },
+  }));
+  assert.deepEqual(await misplaced.listTasks(scope, space), []);
 });
 
 test("后续分页失败、重复游标及畸形结果不返回不完整任务集合", async (t) => {
@@ -173,7 +191,10 @@ test("后续分页失败、重复游标及畸形结果不返回不完整任务�
       if (kind === "failure") return { status: 503 };
       return { body: { memos: [], nextPageToken: "cursor" } };
     });
-    await assert.rejects(client.listTasks(scope), /503|游标重复|字段无效/);
+    await assert.rejects(
+      client.listTasks(scope, space),
+      /503|游标重复|字段无效/,
+    );
   }
 });
 
@@ -211,9 +232,7 @@ test("评论使用 parent 筛选并完整分页，不额外限制作者或 Space
     assert.equal(url.searchParams.get("pageToken"), "next-page");
     return {
       body: {
-        memos: [
-          { ...comment, name: "memos/author-reply", creator: scope.author },
-        ],
+        memos: [{ ...comment, name: "memos/author-reply", creator: author }],
       },
     };
   });
@@ -263,7 +282,7 @@ test("阻止资源路径注入与重定向，错误不携带服务地址、凭�
     /资源标识无效/,
   );
   assert.equal(requests.length, 0);
-  await assert.rejects(client.listTasks(scope), (error: unknown) => {
+  await assert.rejects(client.listTasks(scope, space), (error: unknown) => {
     assert.ok(error instanceof MemosError);
     assert.ok(!String(error).includes(base));
     assert.ok(!String(error).includes("test-secret"));
@@ -281,7 +300,7 @@ test("失败请求保留方法与相对路径，不包含地址、查询参数�
   }));
   const id = `rml-${"a".repeat(32)}`;
   const operations = [
-    [() => client.listTasks(scope), "GET api/memos"],
+    [() => client.listTasks(scope, space), "GET api/memos"],
     [() => client.getTask(scope, task.name), "GET api/memos/product"],
     [
       () => client.listComments(scope, { ...task, parent: "", updateTime: "" }),
@@ -321,7 +340,7 @@ test("Memos 认证失败保留状态码，取消保持 AbortError", async (t) =>
   );
   const controller = new AbortController();
   controller.abort();
-  await assert.rejects(client.listTasks(scope, controller.signal), {
+  await assert.rejects(client.listTasks(scope, space, controller.signal), {
     name: "AbortError",
   });
 });

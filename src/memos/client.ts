@@ -1,9 +1,9 @@
 import { serviceEndpoint } from "../config.ts";
 
+/** 启动时发现一次：机器人所在的全部 Space，作者为其中任何非机器人账户。 */
 export interface TrackingScope {
-  space: string;
-  author: string;
   robot: string;
+  spaces: string[];
 }
 
 export interface Memo {
@@ -77,8 +77,8 @@ function readMemo(value: unknown): Memo {
 
 export function isTrackingMemo(memo: Memo, scope: TrackingScope): boolean {
   return (
-    memo.space === scope.space &&
-    memo.creator === scope.author &&
+    scope.spaces.includes(memo.space) &&
+    memo.creator !== scope.robot &&
     memo.state === "NORMAL" &&
     ["SPACE", "PROTECTED", "PUBLIC"].includes(memo.visibility) &&
     !memo.parent
@@ -173,40 +173,41 @@ export class MemosClient {
     const robot = resource(me.name, "users");
     if (me.role !== "USER" || me.state !== "NORMAL")
       throw new Error("Memos 机器人必须是正常的普通账户");
-    const spaces = await this.#list("spaces", "spaces", {}, signal);
-    if (spaces.length !== 1)
-      throw new Error("无法唯一确定 Track Space，需要用户指定");
-    const space = object(spaces[0]);
-    const name = resource(space.name, "spaces");
-    if (space.currentUserRole !== "USER")
-      throw new Error("Memos 机器人必须是 Space User");
-    const members = (
-      await this.#list(`${name}/members`, "spaceMembers", {}, signal)
-    ).map(object);
-    if (
-      !members.some((member) => member.user === robot && member.role === "USER")
-    )
-      throw new Error("未确认机器人 Space 成员身份");
-    const authors = members.filter((member) => member.user !== robot);
-    if (authors.length !== 1)
-      throw new Error("无法唯一确定追踪笔记作者，需要用户指定");
-    return { space: name, author: resource(authors[0].user, "users"), robot };
+    // currentUserRole 就是机器人自己在该 Space 的角色，无需再拉成员表核对身份。
+    const spaces: string[] = [];
+    for (const item of (await this.#list("spaces", "spaces", {}, signal)).map(
+      object,
+    )) {
+      if (item.currentUserRole !== "USER") continue;
+      spaces.push(resource(item.name, "spaces"));
+    }
+    if (spaces.length === 0)
+      throw new Error("机器人没有以 Space User 身份加入任何 Space，无法追踪");
+    return { robot, spaces: spaces.sort() };
   }
 
-  async listTasks(scope: TrackingScope, signal?: AbortSignal): Promise<Memo[]> {
-    const space = resource(scope.space, "spaces");
-    const author = resource(scope.author, "users");
+  /**
+   * 列出一个 Space 内的有效顶层任务，分页不完整或接口失败都会抛错。
+   * 调用方逐 Space 处理，自己处置失败，使故障只影响该 Space。
+   */
+  async listTasks(
+    scope: TrackingScope,
+    space: string,
+    signal?: AbortSignal,
+  ): Promise<Memo[]> {
     const items = await this.#list(
       "memos",
       "memos",
       {
-        filter: `space == ${JSON.stringify(space)} && creator == ${JSON.stringify(author)} && parent == null`,
+        filter: `space == ${JSON.stringify(resource(space, "spaces"))} && parent == null`,
         state: "NORMAL",
         orderBy: "name asc",
       },
       signal,
     );
-    return items.map(readMemo).filter((memo) => isTrackingMemo(memo, scope));
+    return items
+      .map(readMemo)
+      .filter((memo) => isTrackingMemo(memo, { ...scope, spaces: [space] }));
   }
 
   async getTask(

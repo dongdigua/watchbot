@@ -171,9 +171,8 @@ export class Storage {
       PRAGMA busy_timeout = 5000;
       CREATE TABLE IF NOT EXISTS scope (
         singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-        space TEXT NOT NULL,
-        author TEXT NOT NULL,
-        robot TEXT NOT NULL
+        robot TEXT NOT NULL,
+        spaces TEXT NOT NULL
       );
       CREATE TABLE IF NOT EXISTS tasks (
         name TEXT PRIMARY KEY,
@@ -207,6 +206,31 @@ export class Storage {
       );
       CREATE INDEX IF NOT EXISTS outbox_due ON outbox(state, retry_at);
     `);
+    // 旧版单 Space 范围（space + author 列）原地升级为一行多 Space，无需手工迁移。
+    const scopeColumns = new Set(
+      (
+        this.#db.prepare("PRAGMA table_info(scope)").all() as { name: string }[]
+      ).map((column) => column.name),
+    );
+    if (scopeColumns.has("author")) {
+      const legacy = this.#get<{ space: string; robot: string }>(
+        "SELECT space, robot FROM scope WHERE singleton = 1",
+      );
+      this.#db.exec(`
+        DROP TABLE scope;
+        CREATE TABLE scope (
+          singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+          robot TEXT NOT NULL,
+          spaces TEXT NOT NULL
+        );
+      `);
+      if (legacy)
+        this.#run(
+          "INSERT INTO scope VALUES (1, ?, ?)",
+          legacy.robot,
+          JSON.stringify([legacy.space]),
+        );
+    }
   }
 
   close(): void {
@@ -238,32 +262,27 @@ export class Storage {
   }
 
   bindScope(scope: TrackingScope): void {
-    const current = this.#get<TrackingScope>(
-      "SELECT space, author, robot FROM scope WHERE singleton = 1",
+    const current = this.#get<{ robot: string }>(
+      "SELECT robot FROM scope WHERE singleton = 1",
     );
-    if (
-      current &&
-      (current.space !== scope.space ||
-        current.author !== scope.author ||
-        current.robot !== scope.robot)
-    )
+    if (current && current.robot !== scope.robot)
       throw new Error(
-        "数据库已绑定其他 Memos 范围，必须先询问用户，不能自动改选",
+        "数据库已绑定其他 Memos 机器人，必须先询问用户，不能自动改选",
       );
     this.#run(
-      "INSERT OR IGNORE INTO scope VALUES (1, ?, ?, ?)",
-      scope.space,
-      scope.author,
+      `INSERT INTO scope VALUES (1, ?, ?)
+      ON CONFLICT(singleton) DO UPDATE SET robot = excluded.robot, spaces = excluded.spaces`,
       scope.robot,
+      JSON.stringify(scope.spaces),
     );
   }
 
   #scope(): TrackingScope {
-    const scope = this.#get<TrackingScope>(
-      "SELECT space, author, robot FROM scope WHERE singleton = 1",
+    const scope = this.#get<{ robot: string; spaces: string }>(
+      "SELECT robot, spaces FROM scope WHERE singleton = 1",
     );
     if (!scope) throw new Error("尚未绑定 Memos 范围");
-    return scope;
+    return { robot: scope.robot, spaces: JSON.parse(scope.spaces) as string[] };
   }
 
   getTask(name: string): Task | undefined {
@@ -369,18 +388,26 @@ export class Storage {
     return true;
   }
 
-  // 只提交完整成功的列表；同一事务内更新现有任务并停用缺失任务。
-  applySnapshot(memos: Memo[], now: number): string[] {
+  // 只提交完整成功的列表；同一事务内更新这些 Space 的任务并停用其中缺失的任务。
+  // 未列入 spaces 的 Space 不读取也不停用，一个 Space 的故障不会拖下其他 Space。
+  applySnapshot(spaces: string[], memos: Memo[], now: number): string[] {
+    const covered = new Set(spaces);
     return this.#tx(() => {
       const names = new Set<string>();
       const changed: string[] = [];
       for (const memo of memos) {
+        if (!covered.has(memo.space))
+          throw new Error("Memos 同步集合包含本次范围外的任务");
         if (names.has(memo.name)) throw new Error("Memos 同步集合包含重复任务");
         names.add(memo.name);
         if (this.observe(memo, now)) changed.push(memo.name);
       }
       for (const task of this.listTasks())
-        if (!names.has(task.name) && this.deactivate(task.name))
+        if (
+          !names.has(task.name) &&
+          covered.has(task.memo.space) &&
+          this.deactivate(task.name)
+        )
           changed.push(task.name);
       return changed;
     });

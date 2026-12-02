@@ -46,19 +46,44 @@ async function main(): Promise<void> {
     let nextSync = 0;
     async function synchronize(): Promise<void> {
       try {
-        // 只有列表完整成功才提交；缺失任务在 applySnapshot 内统一停用。
-        const memosInSpace = await memos.listTasks(scope, signal);
-        signal.throwIfAborted();
-        storage.applySnapshot(memosInSpace, Date.now());
+        const failed = new Map<string, unknown>();
+        // 逐 Space 提交：只有该 Space 列表完整成功才停用其缺失任务。
+        for (const space of scope.spaces) {
+          signal.throwIfAborted();
+          try {
+            storage.applySnapshot(
+              [space],
+              await memos.listTasks(scope, space, signal),
+              Date.now(),
+            );
+          } catch (error) {
+            signal.throwIfAborted();
+            failed.set(space, error);
+          }
+        }
+        // 全部 Space 都读不到才算整轮同步失败，沿用共用退避；
+        // 部分失败不阻塞其他 Space，失败 Space 留待下轮重试。
+        if (failed.size === scope.spaces.length)
+          throw failed.values().next().value ?? new Error("同步失败");
         for (const task of storage.listTasks()) {
-          if (task.state !== "inactive") await prepare(task.name);
+          // 不读失败 Space 的评论与权限，避免用旧授权继续动作。
+          if (task.state !== "inactive" && !failed.has(task.memo.space))
+            await prepare(task.name);
         }
         syncFailures = 0;
         nextSync = Date.now() + SYNC_INTERVAL;
         log("synced", {
           tasks: storage.listTasks().filter((task) => task.state !== "inactive")
             .length,
+          spaces: scope.spaces.length - failed.size,
         });
+        for (const [space, error] of failed)
+          log("sync_retry", {
+            space,
+            httpStatus: error instanceof MemosError ? error.status : undefined,
+            error: error instanceof Error ? error.message : "未知同步错误",
+            request: error instanceof MemosError ? error.request : undefined,
+          });
       } catch (error) {
         const retryInMs = retryDelay(syncFailures++);
         nextSync = Date.now() + retryInMs;
@@ -192,7 +217,7 @@ async function main(): Promise<void> {
       });
     }
 
-    log("started", { testMode: TEST_MODE });
+    log("started", { testMode: TEST_MODE, spaces: scope.spaces.length });
     while (!signal.aborted) {
       try {
         if (Date.now() >= nextSync) await synchronize();

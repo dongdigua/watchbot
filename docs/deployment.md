@@ -38,7 +38,7 @@ journalctl --user -u watchbot.service -f
 
 Quadlet 在生成服务时应用 `[Install]`，不对生成的服务执行 `systemctl enable`。需要退出登录后长期运行时，由用户按宿主机策略配置 lingering。环境变量在应用启动时加载，修改环境文件后执行 `systemctl --user restart watchbot.service`。
 
-只运行一套使用该数据库的服务。首次身份发现不唯一、数据库绑定范围发生变化或配置无效时会启动失败，应处理原因，不能自动换作者或 Space。
+只运行一套使用该数据库的服务。机器人没有以 Space User 身份加入任何 Space、数据库绑定的机器人账户发生变化或配置无效时会启动失败，应处理原因，不能自动改选机器人账户。启动后新增或退出 Space 需重启才会改变跟踪范围。
 
 ## 浏览器与生命周期
 

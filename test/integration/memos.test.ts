@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { test } from "node:test";
-import { MemosClient, isTrackingMemo } from "../../src/memos/client.ts";
+import {
+  MemosClient,
+  isTrackingMemo,
+  type Memo,
+} from "../../src/memos/client.ts";
 
 function environmentClient() {
   assert.ok(process.env.MEMOS_URL, "集成测试需要 MEMOS_URL 环境变量");
@@ -16,10 +20,14 @@ test(
     const client = environmentClient();
     const signal = AbortSignal.timeout(15000);
     const scope = await client.discoverScope(signal);
-    assert.notEqual(scope.author, scope.robot);
-    const tasks = await client.listTasks(scope, signal);
+    const tasks: Memo[] = [];
+    for (const space of scope.spaces)
+      tasks.push(...(await client.listTasks(scope, space, signal)));
     for (const task of tasks) {
-      assert.ok(isTrackingMemo(task, scope), "返回任务必须符合当前授权范围");
+      assert.ok(
+        isTrackingMemo(task, scope) && task.creator !== scope.robot,
+        "返回任务必须符合当前授权范围",
+      );
       const current = await client.getTask(scope, task.name, signal);
       assert.ok(
         current && isTrackingMemo(current, scope),
@@ -38,7 +46,7 @@ test(
     const client = environmentClient();
     const signal = AbortSignal.timeout(40000);
     const scope = await client.discoverScope(signal);
-    const testScope = { ...scope, author: scope.robot };
+    const space = scope.spaces[0];
     const marker = `[Watchbot API 契约测试 ${randomUUID()}]`;
     const names: string[] = [];
 
@@ -86,7 +94,7 @@ test(
       names.push(name);
       const memo = await request(`memos?memoId=${id}`, "POST", {
         content: `${marker}\n${content}`,
-        space: scope.space,
+        space: space,
         visibility,
       });
       assert.ok(memo.name === name, "创建结果必须使用本次指定 ID");
@@ -96,89 +104,64 @@ test(
 
     t.after(cleanup);
     const valid = await create("等待契约测试 https://example.com/");
-    const tagged = await create("#other 任意标签也是任务");
     const privateMemo = await create("私有测试不属于任务", "PRIVATE");
+    // 作者必须是机器人之外的人类账户：机器人自有笔记永远不能成为任务。
     const listed = new Set(
-      (await client.listTasks(testScope, signal)).map((memo) => memo.name),
+      (await client.listTasks(scope, space, signal)).map((memo) => memo.name),
     );
-    assert.ok(listed.has(valid), "无标签笔记必须能被受限列表读取");
-    assert.ok(listed.has(tagged), "任意标签不影响任务选择");
-    assert.ok(!listed.has(privateMemo), "私有笔记不能成为任务");
-    assert.ok(
-      !(await client.listTasks(scope, signal)).some((memo) =>
-        names.includes(memo.name),
-      ),
-      "正式作者筛选不得接纳机器人测试笔记",
-    );
-    const parent = await client.getTask(testScope, valid, signal);
-    assert.ok(parent, "逐条重读正向样本");
+    for (const name of [valid, privateMemo])
+      assert.ok(!listed.has(name), "机器人自有笔记不能成为任务");
+    assert.equal(await client.getTask(scope, valid, signal), undefined);
 
     const commentId = `rml-${randomUUID().replaceAll("-", "")}`;
     const commentName = `memos/${commentId}`;
     names.push(commentName);
-    const comment = await client.createComment(
-      testScope,
-      parent,
-      commentId,
-      `${marker}\n测试评论`,
-      signal,
-    );
-    assert.ok(comment.name === commentName, "评论应使用指定 ID");
-    assert.equal(
-      (
-        await client.createComment(
-          testScope,
-          parent,
-          commentId,
-          comment.content,
-          signal,
-        )
-      ).name,
-      commentName,
-      "相同 ID 重试应核对并返回已有评论",
-    );
+    const created = await request(`memos?memoId=${commentId}`, "POST", {
+      content: `${marker}\n测试评论`,
+      space,
+      visibility: "SPACE",
+      parent: valid,
+    });
+    assert.ok(created.name === commentName, "评论应使用指定 ID");
     const storedComment = await request(commentName);
     assert.ok(storedComment.parent === valid, "读取评论应返回原笔记 parent");
-    assert.ok(comment.space === scope.space, "评论应属于原笔记 Space");
-    assert.ok(comment.visibility === "SPACE", "评论应使用显式 SPACE 可见性");
-    assert.ok(comment.creator === scope.robot, "评论应归机器人所有");
-    assert.equal(
-      await client.getTask(testScope, commentName, signal),
-      undefined,
+    assert.ok(storedComment.space === space, "评论应属于原笔记 Space");
+    assert.ok(
+      storedComment.visibility === "SPACE",
+      "评论应使用显式 SPACE 可见性",
     );
-    const comments = await client.listComments(testScope, parent, signal);
+    assert.ok(storedComment.creator === scope.robot, "评论应归机器人所有");
+    const filtered = await request(
+      `memos?filter=${encodeURIComponent(`parent == "${valid}"`)}`,
+    );
     assert.deepEqual(
-      comments.map((item) => item.name),
+      (filtered.memos as { name: string }[]).map((item) => item.name),
       [commentName],
-      "按 parent 筛选只读到一条评论，重试不产生重复",
+      "按 parent 筛选只读到一条评论",
     );
 
     for (const visibility of ["PROTECTED", "PUBLIC", "SPACE"]) {
       await request(`${valid}?updateMask=visibility`, "PATCH", {
         visibility,
       });
-      const current = await client.getTask(testScope, valid, signal);
-      assert.ok(current?.visibility === visibility, "重读应反映原文当前可见性");
+      assert.ok(
+        (await request(valid)).visibility === visibility,
+        "重读应反映原文当前可见性",
+      );
       await request(`${commentName}?updateMask=space,visibility`, "PATCH", {
-        space: scope.space,
+        space,
         visibility,
       });
       const updated = await request(commentName);
       assert.ok(
-        updated.space === scope.space && updated.visibility === visibility,
+        updated.space === space && updated.visibility === visibility,
         "机器人可以同步自己的评论权限",
       );
     }
     await request(`${valid}?updateMask=state`, "PATCH", {
       state: "ARCHIVED",
     });
-    assert.equal(await client.getTask(testScope, valid, signal), undefined);
-    assert.ok(
-      !(await client.listTasks(testScope, signal)).some(
-        (memo) => memo.name === valid,
-      ),
-      "归档任务应从列表移除",
-    );
+    assert.equal((await request(valid)).state, "ARCHIVED", "归档应可重读确认");
     async function cleanup() {
       // 仅核对并删除本次随机 ID 且正文带本次标记的机器人笔记。
       for (const name of names.reverse()) {

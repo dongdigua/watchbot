@@ -12,15 +12,13 @@ import {
 import { Storage } from "../src/storage.ts";
 import type { Memo, TrackingScope } from "../src/memos/client.ts";
 
-const scope: TrackingScope = {
-  space: "spaces/track",
-  author: "users/owner",
-  robot: "users/bot",
-};
+const space = "spaces/track";
+const author = "users/owner";
+const scope: TrackingScope = { robot: "users/bot", spaces: [space] };
 const memo: Memo = {
   name: "memos/product",
-  creator: scope.author,
-  space: scope.space,
+  creator: author,
+  space: space,
   content: "#track https://example.com/",
   visibility: "SPACE",
   state: "NORMAL",
@@ -174,7 +172,7 @@ test("正文和评论设置变化触发重新规划，持久化使用当前下�
   const storage = database();
   t.after(() => storage.close());
   const body = { ...memo, content: `${memo.content} min_interval(10m)` };
-  storage.applySnapshot([body], now);
+  storage.applySnapshot([space], [body], now);
   storage.settle(storage.claimDue(now)!, waiting, [], now);
   assert.equal(storage.getTask(memo.name)?.nextCheckAt, now + 600_000);
   const comment = {
@@ -212,7 +210,7 @@ test("正文或评论仅更新时间变化时，也会按最新设置重新规�
     updateTime: "2028-01-31T02:00:00Z",
   };
   const plan = { interval: "1s", reason: "调试" };
-  storage.applySnapshot([body], now);
+  storage.applySnapshot([space], [body], now);
   storage.recordComments(storage.getTask(memo.name)!, [comment], now);
   storage.schedule(storage.claimDue(now)!, plan, now);
   assert.equal(storage.getTask(memo.name)?.nextCheckAt, now + 120_000);
@@ -240,7 +238,7 @@ test("重启保留各任务的最小间隔与已保存计划，不重放错过�
   const first = new Storage(path);
   first.bindScope(scope);
   const body = { ...memo, content: `${memo.content} min_interval(5m)` };
-  first.applySnapshot([body], now);
+  first.applySnapshot([space], [body], now);
   const comment = {
     ...memo,
     name: "memos/minimum",
@@ -275,6 +273,7 @@ test("按到期时间依次领取任务；缺来源任务只完成一次澄清",
   const storage = database();
   t.after(() => storage.close());
   storage.applySnapshot(
+    [space],
     [
       memo,
       { ...memo, name: "memos/second" },
@@ -320,7 +319,7 @@ test("按到期时间依次领取任务；缺来源任务只完成一次澄清",
 test("模型计划及原因持久化；无效计划不覆盖原计划，已安排的任务不再重复领取", (t) => {
   const storage = database();
   t.after(() => storage.close());
-  storage.applySnapshot([memo], now);
+  storage.applySnapshot([space], [memo], now);
   const task = storage.claimDue(now)!;
   assert.throws(
     () => storage.schedule(task, { interval: "无效", reason: "计划" }, now),
@@ -336,7 +335,7 @@ test("模型计划及原因持久化；无效计划不覆盖原计划，已安�
 test("旧修订不能提交新计划；无效任务或已完成任务不能安排定期检查", (t) => {
   const storage = database();
   t.after(() => storage.close());
-  storage.applySnapshot([memo], now);
+  storage.applySnapshot([space], [memo], now);
   const stale = storage.claimDue(now)!;
   storage.observe({ ...memo, content: "#track https://new.example/" }, now + 1);
   assert.throws(
@@ -385,7 +384,7 @@ test("旧修订不能提交新计划；无效任务或已完成任务不能安�
 test("故障退避独立于模型业务周期，失败不冒充有效观察或重排业务计划", (t) => {
   const storage = database();
   t.after(() => storage.close());
-  storage.applySnapshot([memo], now);
+  storage.applySnapshot([space], [memo], now);
   storage.markFailure(memo.name, now);
   assert.equal(storage.getTask(memo.name)?.state, "tracking");
   assert.equal(storage.getTask(memo.name)?.nextCheckAt, now);

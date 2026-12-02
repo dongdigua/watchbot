@@ -17,15 +17,13 @@ import { deliverPending, GotifyClient, GotifyError } from "../src/delivery.ts";
 import type { TrackingResult } from "../src/tracking/result.ts";
 import type { PageSnapshot } from "../src/browser/tools.ts";
 
-const scope: TrackingScope = {
-  space: "spaces/track",
-  author: "users/owner",
-  robot: "users/bot",
-};
+const space = "spaces/track";
+const author = "users/owner";
+const scope: TrackingScope = { robot: "users/bot", spaces: [space] };
 const memo: Memo = {
   name: "memos/product",
-  creator: scope.author,
-  space: scope.space,
+  creator: author,
+  space: space,
   content: "#track 等正式发售 https://example.com/product",
   visibility: "SPACE",
   state: "NORMAL",
@@ -65,7 +63,7 @@ const confirmed: TrackingResult = {
 function database() {
   const storage = new Storage(":memory:");
   storage.bindScope(scope);
-  storage.applySnapshot([memo], 1000);
+  storage.applySnapshot([space], [memo], 1000);
   return storage;
 }
 
@@ -198,7 +196,7 @@ test("无关改动的比较基线与原计划跨重启保存，跳过不会推�
   const path = join(directory, "tracker.sqlite");
   const first = new Storage(path);
   first.bindScope(scope);
-  first.applySnapshot([memo], 1000);
+  first.applySnapshot([space], [memo], 1000);
   first.settle(first.claimDue(1000)!, waiting, [page], 1000);
   const due = first.getTask(memo.name)!.nextCheckAt!;
   const edited = { ...memo, content: `${memo.content} 谢谢` };
@@ -208,7 +206,7 @@ test("无关改动的比较基线与原计划跨重启保存，跳过不会推�
   const restored = new Storage(path);
   t.after(() => restored.close());
   restored.bindScope(scope);
-  restored.applySnapshot([edited], due - 500);
+  restored.applySnapshot([space], [edited], due - 500);
   const task = restored.getTask(memo.name)!;
   assert.equal(task.nextCheckAt, due);
   assert.equal(restored.context(task).previousInput?.body, edited.content);
@@ -300,7 +298,7 @@ test("历史上下文仅保留最近 5 条精简备忘，兼容旧库缺少 note
   const path = join(directory, "tracker.sqlite");
   const storage = new Storage(path);
   storage.bindScope(scope);
-  storage.applySnapshot([memo], 1000);
+  storage.applySnapshot([space], [memo], 1000);
   for (let index = 0; index < 6; index++) {
     const at = 1000 + index * 2 * DAY_MS;
     storage.settle(
@@ -481,7 +479,7 @@ test("缺来源会被领取并进入待补充；作者留言按 UID、内容去�
   assert.equal(
     storage
       .context(storage.getTask(memo.name)!)
-      .comments?.filter((comment) => comment.creator === scope.author).length,
+      .comments?.filter((comment) => comment.creator === author).length,
     1,
   );
   assert.ok(storage.claimDue(3000));
@@ -717,26 +715,20 @@ test("真实 HTTP 契约：评论指定 ID、409 核对、仅维护自有评论�
   assert.equal((await memos.listComments(scope, memo)).length, 1);
   for (const visibility of ["SPACE", "PROTECTED", "PUBLIC"]) {
     assert.equal(
-      (
-        await memos.setCommentPermissions(
-          scope,
-          comment,
-          scope.space,
-          visibility,
-        )
-      ).visibility,
+      (await memos.setCommentPermissions(scope, comment, space, visibility))
+        .visibility,
       visibility,
     );
   }
   await assert.rejects(
-    memos.setCommentPermissions(scope, comment, scope.space, "PRIVATE"),
+    memos.setCommentPermissions(scope, comment, space, "PRIVATE"),
     /自有评论/,
   );
   await assert.rejects(
     memos.setCommentPermissions(
       scope,
-      { ...comment, creator: scope.author },
-      scope.space,
+      { ...comment, creator: author },
+      space,
       "PUBLIC",
     ),
     /自有评论/,
@@ -823,7 +815,7 @@ test("启动失败记录阶段和原因，不记录配置值或上游响应正�
       stage: "memos_scope",
       env: {},
       status: 200,
-      reason: /无法唯一确定 Track Space/,
+      reason: /没有以 Space User 身份加入任何 Space/,
     },
   ];
   for (const scenario of cases) {
@@ -892,7 +884,7 @@ test(
     );
     const storage = new Storage(join(directory, "data/tracker.sqlite"));
     storage.bindScope(scope);
-    storage.applySnapshot(tasks, 1000);
+    storage.applySnapshot([space], tasks, 1000);
     for (const current of tasks) {
       const claimed = storage.claimDue(1000)!;
       assert.equal(claimed.name, current.name);
@@ -933,10 +925,10 @@ test(
       } else if (path === "/api/auth/me")
         body = { user: { name: scope.robot, role: "USER", state: "NORMAL" } };
       else if (path === "/api/spaces")
-        body = { spaces: [{ name: scope.space, currentUserRole: "USER" }] };
+        body = { spaces: [{ name: space, currentUserRole: "USER" }] };
       else if (path.endsWith("/members"))
         body = {
-          spaceMembers: [scope.robot, scope.author].map((user) => ({
+          spaceMembers: [scope.robot, author].map((user) => ({
             user,
             role: "USER",
           })),
@@ -1223,7 +1215,7 @@ test("测试开关仅放宽来源，不改变默认间隔；手动设置的短�
     const {Storage}=await import(${JSON.stringify(storageUrl)});
     const storage=new Storage(${JSON.stringify(path)});
     storage.bindScope(${JSON.stringify(scope)});
-    storage.applySnapshot([${JSON.stringify(temporaryMemo)}],1000);
+    storage.applySnapshot([${JSON.stringify(space)}], [${JSON.stringify(temporaryMemo)}],1000);
     storage.schedule(storage.claimDue(1000),{interval:'0s',reason:'联调'},1000);
     storage.close();
   `,
@@ -1233,8 +1225,124 @@ test("测试开关仅放宽来源，不改变默认间隔；手动设置的短�
   const restored = new Storage(path);
   t.after(() => restored.close());
   assert.equal(restored.getTask(memo.name)?.nextCheckAt, 1000 + 600_000);
-  restored.applySnapshot([temporaryMemo], 2000);
+  restored.applySnapshot([space], [temporaryMemo], 2000);
   assert.deepEqual(restored.getTask(memo.name)?.urls, []);
   assert.equal(restored.getTask(memo.name)?.revision, 2);
   assert.equal(restored.getTask(memo.name)?.state, "awaiting");
 });
+
+test(
+  "一个 Space 列表失败不阻塞其他 Space：健康 Space 照常同步，故障 Space 任务不被停用",
+  { timeout: 30_000 },
+  async (t) => {
+    const directory = mkdtempSync(join(tmpdir(), "rml-space-isolation-"));
+    t.after(() => rmSync(directory, { recursive: true, force: true }));
+    const broken = "spaces/broken";
+    const healthy: Memo = { ...memo, name: "memos/healthy" };
+    const stranded: Memo = { ...memo, name: "memos/stranded", space: broken };
+    const seeded = new Storage(join(directory, "data/tracker.sqlite"));
+    seeded.bindScope({ robot: scope.robot, spaces: [space, broken] });
+    seeded.applySnapshot([space, broken], [healthy, stranded], 1000);
+    for (const task of seeded.listTasks())
+      seeded.schedule(task, { interval: "30d", reason: "等待同步" }, 1000);
+    seeded.close();
+
+    let brokenLists = 0;
+    const server = createServer((req, res) => {
+      res.setHeader("content-type", "application/json");
+      const url = new URL(req.url!, "http://fixture.test");
+      let body: unknown = {};
+      if (url.pathname === "/api/auth/me")
+        body = { user: { name: scope.robot, role: "USER", state: "NORMAL" } };
+      else if (url.pathname === "/api/spaces")
+        body = {
+          spaces: [
+            { name: space, currentUserRole: "USER" },
+            { name: broken, currentUserRole: "USER" },
+          ],
+        };
+      else if (url.pathname === "/api/memos") {
+        const filter = url.searchParams.get("filter") ?? "";
+        if (filter.startsWith("parent == ")) body = { memos: [] };
+        else if (filter.includes(broken)) {
+          brokenLists++;
+          res.statusCode = 503;
+          body = { error: "memos-secret upstream-secret" };
+        } else body = { memos: [healthy] };
+      } else if (url.pathname === `/api/${healthy.name}`) body = healthy;
+      res.end(JSON.stringify(body));
+    });
+    server.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    const preload = join(directory, "clock.mjs");
+    writeFileSync(
+      preload,
+      `import { mock } from 'node:test';
+mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });`,
+    );
+    const child = spawn(
+      process.execPath,
+      [
+        "--import",
+        preload,
+        new URL("../src/main.js", import.meta.url).pathname,
+      ],
+      {
+        cwd: directory,
+        env: {
+          PATH: process.env.PATH,
+          OPENAI_BASE_URL: "https://model.invalid",
+          OPENAI_MODEL: "test-model",
+          OPENAI_REASONING_LEVEL: "low",
+          OPENAI_API_KEY: "model-secret",
+          MEMOS_URL: base,
+          MEMOS_API_KEY: "memos-secret",
+          GOTIFY_URL: "https://gotify.invalid",
+          GOTIFY_API_KEY: "gotify-secret",
+        },
+        stdio: ["ignore", "pipe", "pipe", "ipc"],
+      },
+    );
+    t.after(async () => {
+      child.kill("SIGTERM");
+      if (child.exitCode === null) await once(child, "exit");
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+    const output: string[] = [];
+    const lines = createInterface({ input: child.stdout! });
+    lines.on("line", (line) => output.push(line));
+    async function logLine(event: string): Promise<string> {
+      for (;;) {
+        const line = output.find((item) => item.includes(` ${event} `));
+        if (line) return line;
+        await once(lines, "line");
+      }
+    }
+
+    assert.match(await logLine("synced"), /spaces=1/);
+    const retry = await logLine("sync_retry");
+    assert.ok(retry.includes(`space="${broken}"`), retry);
+    assert.ok(
+      !retry.includes("failures="),
+      `部分失败不应触发整轮退避：${retry}`,
+    );
+    assert.ok(
+      !retry.includes("memos-secret"),
+      "重试日志不得泄露密钥或响应正文",
+    );
+    assert.equal(brokenLists, 1, "故障 Space 由整点同步重试，不逐秒重打");
+
+    child.kill("SIGTERM");
+    await once(child, "exit");
+    const storage = new Storage(join(directory, "data/tracker.sqlite"));
+    t.after(() => storage.close());
+    assert.equal(
+      storage.getTask(stranded.name)?.state,
+      "tracking",
+      "故障 Space 的任务不能被当作删除",
+    );
+    assert.equal(storage.getTask(healthy.name)?.state, "tracking");
+  },
+);

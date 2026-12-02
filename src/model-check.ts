@@ -40,9 +40,13 @@ async function main(): Promise<void> {
       process.env.MEMOS_API_KEY,
     );
     const scope = await client.discoverScope(signal);
-    const memo = (await client.listTasks(scope, signal)).find(
-      (item) => item.name === args[0],
-    );
+    let memo;
+    for (const space of scope.spaces) {
+      memo = (await client.listTasks(scope, space, signal)).find(
+        (item) => item.name === args[0],
+      );
+      if (memo) break;
+    }
     if (!memo) throw new Error("任务已失效");
     // 预览不写入任何服务：没有历史与比较基线，只带当前正文与作者评论。
     const comments = await client.listComments(scope, memo, signal);
