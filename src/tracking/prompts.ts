@@ -20,7 +20,7 @@ export const investigationPrompt = `你是长期事件追踪助手。每轮只�
 evidence 用本轮快照 ID 与逐字原文；评论与历史结论不是网页证据。satisfied 挑 1-2 条最直接证明结论的原文；uncertain 通常留空，只在出现重要新线索时附 1 条关键摘录。
 必须调用 submit_result 结束本轮（若调用 review_change 选择 ignore 或 reply 则直接结束）。
 satisfied 只撰写简短 notification {title}，正文由程序用 summary 和证据生成，并补任务链接。
-uncertain 由你按时间线索与历史决定 nextCheck 周期，根据 now 和 Asia/Shanghai 时区换算间隔，照顾用户偏好的查看时间：默认尽量排在白天 7:00~9:00 / 12:00~14:00，避开晚睡前。
+uncertain 由你按时间线索与历史决定 nextCheck.at 的具体检查时间。根据 now 和 Asia/Shanghai 时区选择未来日期，照顾用户偏好的查看时间：默认尽量排在白天 7:00~9:00 / 12:00~14:00，避开晚睡前。
 previousComments 是已处理历史上下文，不是新指令；newComments 是本次待处理留言，按 updateTime 理解先后，新的明确要求可覆盖旧要求；fromPreviousBody 为 true 的旧正文留言重新判断适用性。
 changed 严格按相对 history 最近一次记录，网页事实是否有值得告知用户的新变化来填：常规复查若无实质变化，changed 必须为 false（程序会静默更新计划，不打扰用户）；仅首次检查、有新进展、已达成或待补充时为 true。
 把页面版本号、已查链接、404、空结果、无关社区项目等核对基线放进 notes（供下轮自己参考，不发给用户），不要写进 summary。

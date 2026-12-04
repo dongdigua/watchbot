@@ -45,7 +45,10 @@ const waiting: TrackingResult = {
   notes: "官网尚未上架",
   notification: null,
   question: null,
-  nextCheck: { interval: "2d", reason: "等待官方更新" },
+  nextCheck: {
+    at: new Date(1000 + 2 * DAY_MS).toISOString(),
+    reason: "等待官方更新",
+  },
   evidence: [{ snapshotId: page.id, quote: "正式发售" }],
 };
 const confirmed: TrackingResult = {
@@ -1184,7 +1187,7 @@ test("测试开关仅放宽来源，不改变默认间隔；手动设置的短�
   const script = `import assert from 'node:assert/strict'; process.argv.push('--test-mode');
     const {extractSources,assertAllowedUrl}=await import(${JSON.stringify(runtime)});
     const {nextCheckAt}=await import(${JSON.stringify(scheduler)});
-    assert.equal(nextCheckAt({interval:'0s',reason:'test'},1000),1000+12*60*60*1000);
+    assert.equal(nextCheckAt({at:new Date(1000).toISOString(),reason:'test'},1000),1000+12*60*60*1000);
     const sources=extractSources('http://127.0.0.1:9876/test');
     assert.deepEqual(sources.hostnames,['127.0.0.1']);
     assert.ok(assertAllowedUrl(sources.urls[0],new Set(sources.hostnames)));
@@ -1216,7 +1219,7 @@ test("测试开关仅放宽来源，不改变默认间隔；手动设置的短�
     const storage=new Storage(${JSON.stringify(path)});
     storage.bindScope(${JSON.stringify(scope)});
     storage.applySnapshot([${JSON.stringify(space)}], [${JSON.stringify(temporaryMemo)}],1000);
-    storage.schedule(storage.claimDue(1000),{interval:'0s',reason:'联调'},1000);
+    storage.schedule(storage.claimDue(1000),{at:new Date(1000).toISOString(),reason:'联调'},1000);
     storage.close();
   `,
     ],
@@ -1244,7 +1247,11 @@ test(
     seeded.bindScope({ robot: scope.robot, spaces: [space, broken] });
     seeded.applySnapshot([space, broken], [healthy, stranded], 1000);
     for (const task of seeded.listTasks())
-      seeded.schedule(task, { interval: "30d", reason: "等待同步" }, 1000);
+      seeded.schedule(
+        task,
+        { at: new Date(1000 + 30 * DAY_MS).toISOString(), reason: "等待同步" },
+        1000,
+      );
     seeded.close();
 
     let brokenLists = 0;

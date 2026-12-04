@@ -101,12 +101,13 @@ export async function investigate(
         if (result) throw new Error("本轮结果已经提交");
         if (!sources.urls.length && submitted.observation !== "needs_input")
           throw new Error("缺少正文或评论授权来源时必须请求补充");
+        const now = Date.now();
         validateResult(submitted, snapshots);
         result = {
           ...submitted,
           nextCheck:
             submitted.nextCheck &&
-            normalizeCheckPlan(submitted.nextCheck, minInterval),
+            normalizeCheckPlan(submitted.nextCheck, now, minInterval),
         };
         return {
           content: [{ type: "text", text: "结果已接收，本轮结束" }],

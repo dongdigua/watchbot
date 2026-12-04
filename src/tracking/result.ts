@@ -7,7 +7,7 @@ import {
   str,
   type Static,
 } from "@earendil-works/pi-schema";
-import { normalizeCheckPlan } from "../scheduler.ts";
+import { nextCheckAt } from "../scheduler.ts";
 import type { PageSnapshot } from "../browser/tools.ts";
 
 export const resultSchema = obj({
@@ -36,11 +36,11 @@ export const resultSchema = obj({
   question: nullable(str({ minLength: 1 })),
   nextCheck: nullable(
     obj({
-      interval: str({
+      at: str({
         minLength: 1,
         maxLength: 100,
         description:
-          "下次检查间隔，go duration 风味的时长字符串，例如 12h、13h30m、2d；下限使用输入的 minInterval，上限 30 天",
+          "下次检查的具体时间，带时区的 ISO 8601 字符串，例如 2028-02-01T09:00:00+08:00",
       }),
       reason: str({
         minLength: 1,
@@ -90,7 +90,7 @@ export function validateResult(
   }
   if (result.observation === "uncertain") {
     if (!result.nextCheck) throw new Error("未完成观察必须安排检查");
-    normalizeCheckPlan(result.nextCheck);
+    nextCheckAt(result.nextCheck, Date.now());
   }
   for (const evidence of result.evidence) {
     const page = snapshots.find((item) => item.id === evidence.snapshotId);

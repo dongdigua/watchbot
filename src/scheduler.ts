@@ -29,24 +29,30 @@ export function minimumInterval(memo: Memo, comments: Memo[] = []): string {
 }
 
 export interface CheckPlan {
-  interval: string;
+  at: string;
   reason: string;
 }
 
+// 无时区时 Date.parse 按服务器本地时区解释，容器多为 UTC，会静默偏 8 小时。
+const ZONE_SUFFIX = /(?:Z|[+-]\d{2}:\d{2})$/;
+
 export function normalizeCheckPlan(
   plan: CheckPlan,
+  now: number,
   minInterval = DEFAULT_MIN_INTERVAL,
 ): CheckPlan {
-  const interval =
-    typeof plan.interval === "string" && plan.interval.length <= 100
-      ? parseDuration(plan.interval)
-      : null;
-  if (interval === null || !Number.isFinite(interval) || !plan.reason.trim())
-    throw new Error("模型检查计划必须包含有效间隔及原因");
-  if (interval < parseDuration(minInterval)!)
-    return { ...plan, interval: minInterval };
-  if (interval > 30 * DAY_MS) return { ...plan, interval: "30d" };
-  return plan;
+  const at =
+    typeof plan.at === "string" &&
+    plan.at.length <= 100 &&
+    ZONE_SUFFIX.test(plan.at)
+      ? Date.parse(plan.at)
+      : NaN;
+  if (!Number.isFinite(at) || !plan.reason.trim())
+    throw new Error("模型检查计划必须包含有效时间及原因");
+  const minimum = now + Math.round(parseDuration(minInterval)!);
+  const maximum = now + 30 * DAY_MS;
+  const due = Math.min(maximum, Math.max(minimum, at));
+  return due === at ? plan : { ...plan, at: new Date(due).toISOString() };
 }
 
 export function nextCheckAt(
@@ -54,6 +60,5 @@ export function nextCheckAt(
   now: number,
   minInterval = DEFAULT_MIN_INTERVAL,
 ): number {
-  const { interval } = normalizeCheckPlan(plan, minInterval);
-  return now + Math.round(parseDuration(interval)!);
+  return Date.parse(normalizeCheckPlan(plan, now, minInterval).at);
 }

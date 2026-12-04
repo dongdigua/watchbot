@@ -52,7 +52,7 @@ const uncertain: TrackingResult = {
   notes: "页面暂未说明发售时间",
   notification: null,
   question: null,
-  nextCheck: { interval: "9d", reason: "等候官方说明" },
+  nextCheck: { at: "2099-01-01T09:00:00+08:00", reason: "等候官方说明" },
   evidence: [],
 };
 
@@ -619,7 +619,7 @@ test("实际 Responses SSE 与 MCP 工具循环：透传 reasoning，校验本�
   assert.equal(f.deleted.length, 1);
 });
 
-test("伪造快照和改写引文被拒绝，模型可以在下一轮修正；周期间隔收敛到下限", async (t) => {
+test("伪造快照和改写引文被拒绝，模型可以在下一轮修正；过去时间收敛到下限", async (t) => {
   const f = await fixture(t, (payload, index) => {
     if (index === 0) return { calls: readCalls };
     if (index === 1)
@@ -636,11 +636,12 @@ test("伪造快照和改写引文被拒绝，模型可以在下一轮修正；�
       });
     return submit({
       ...uncertain,
-      nextCheck: { interval: "0s", reason: "模型自行安排" },
+      nextCheck: { at: "2000-01-01T00:00:00Z", reason: "模型自行安排" },
       evidence: [{ snapshotId: snapshotId(payload), quote: "Official store" }],
     });
   });
   const events: { event: string; details: Record<string, unknown> }[] = [];
+  const before = Date.now();
   const outcome = await investigate(
     f.config,
     context,
@@ -650,8 +651,11 @@ test("伪造快照和改写引文被拒绝，模型可以在下一轮修正；�
     (event, details) => events.push({ event, details }),
   );
   assert.equal(outcome.status, "submitted");
-  if (outcome.status === "submitted")
-    assert.equal(outcome.result.nextCheck?.interval, "12h");
+  if (outcome.status === "submitted") {
+    const due = Date.parse(outcome.result.nextCheck!.at);
+    assert.ok(due >= before + 12 * 60 * 60 * 1000);
+    assert.ok(due <= Date.now() + 12 * 60 * 60 * 1000);
+  }
   assert.equal(f.requests.length, 4);
   const submissions = events.filter(
     (entry) => entry.event === "result_submission",
@@ -667,12 +671,13 @@ test("伪造快照和改写引文被拒绝，模型可以在下一轮修正；�
   assert.ok(!JSON.stringify(events).includes("Fabricated quote"));
 });
 
-test("无效时长被拒绝后模型可修正，组合时长保留到提交结果", async (t) => {
+test("无效时间被拒绝后模型可修正，具体时间保留到提交结果", async (t) => {
+  const validAt = new Date(Date.now() + 13.5 * 60 * 60 * 1000).toISOString();
   const f = await fixture(t, (_payload, index) =>
     submit({
       ...uncertain,
       nextCheck: {
-        interval: index === 0 ? "无法确定" : "13h30m",
+        at: index === 0 ? "无法确定" : validAt,
         reason: "等明天中午再检查",
       },
     }),
@@ -680,9 +685,9 @@ test("无效时长被拒绝后模型可修正，组合时长保留到提交结�
   const outcome = await investigate(f.config, context, f.endpoint, () => {});
   assert.equal(outcome.status, "submitted");
   if (outcome.status === "submitted")
-    assert.equal(outcome.result.nextCheck?.interval, "13h30m");
+    assert.equal(outcome.result.nextCheck?.at, validAt);
   assert.equal(f.requests.length, 2);
-  assert.match(JSON.stringify(f.requests[1].input), /有效间隔/);
+  assert.match(JSON.stringify(f.requests[1].input), /有效时间/);
 });
 
 test("模型接收作者指定的下限，提交短周期时按该下限收敛", async (t) => {
@@ -706,13 +711,20 @@ test("模型接收作者指定的下限，提交短周期时按该下限收敛",
   const f = await fixture(t, () =>
     submit({
       ...uncertain,
-      nextCheck: { interval: "1m", reason: "尽快复查" },
+      nextCheck: {
+        at: new Date(Date.now() + 60_000).toISOString(),
+        reason: "尽快复查",
+      },
     }),
   );
+  const before = Date.now();
   const outcome = await investigate(f.config, current, f.endpoint, () => {});
   assert.equal(outcome.status, "submitted");
-  if (outcome.status === "submitted")
-    assert.equal(outcome.result.nextCheck?.interval, "5m");
+  if (outcome.status === "submitted") {
+    const due = Date.parse(outcome.result.nextCheck!.at);
+    assert.ok(due >= before + 5 * 60 * 1000);
+    assert.ok(due <= Date.now() + 5 * 60 * 1000);
+  }
 });
 
 test("工具参数走框架原生 Schema；无效参数和越权导航不发给浏览器", async (t) => {
