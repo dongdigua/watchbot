@@ -8,7 +8,7 @@ defmodule Watchbot.Memos.Store do
 
   @spec open() :: :ok
   def open() do
-    {:ok, _} = :dets.open_file(__MODULE__, [type: :set])
+    {:ok, _} = :dets.open_file(__MODULE__, type: :set, file: ~c"#{Application.fetch_env!(:watchbot, :storage_dir)}/#{__MODULE__}")
     :ok
   end
 

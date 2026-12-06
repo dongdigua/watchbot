@@ -23,6 +23,7 @@ defmodule Watchbot.MixProject do
   defp deps do
     [
       {:alloy, "~> 0.16"},
+      {:anubis_mcp, "~> 2.2"},
       {:ex_json_schema, "~> 0.11.5"},
       {:req, "~> 0.7"},
       {:tzdata, "~> 1.2"},

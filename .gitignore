@@ -26,3 +26,4 @@ watchbot-*.tar
 mix.lock
 
 /config/
+/data/

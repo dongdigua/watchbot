@@ -6,13 +6,13 @@ defmodule Watchbot.Memos do
   """
 
   use GenServer
-  require Logger
 
   alias Watchbot.Agent.Scheduler
   alias Watchbot.Agent.State
   alias Watchbot.Memos.Client
   alias Watchbot.Memos.Store
   alias Watchbot.Memos.Sync
+  alias Watchbot.Log
 
   @type visibility() :: :PRIVATE | :PROTECTED | :PUBLIC | :SPACE
   @type state() :: :NORMAL | :ARCHIVED
@@ -67,8 +67,6 @@ defmodule Watchbot.Memos do
     datetime
   end
 
-  @sync_interval 60 * 60 * 1000
-
   def start_link(s), do: GenServer.start_link(__MODULE__, s, name: __MODULE__)
 
   def get(id), do: GenServer.call(__MODULE__, {:get, id})
@@ -87,7 +85,7 @@ defmodule Watchbot.Memos do
     client = Client.new(Application.fetch_env!(:watchbot, :memos_url), Application.fetch_env!(:watchbot, :memos_token))
     {:ok, scope} = Client.discover_scope(client)
 
-    Logger.info("memos init: #{inspect(scope)}")
+    Log.log("memos_started", %{robot: scope.robot, spaces: scope.spaces})
 
     state = %{client: client, scope: scope, failures: 0}
     {:noreply, state, {:continue, :sync}}
@@ -145,13 +143,14 @@ defmodule Watchbot.Memos do
 
   defp sync(state) do
     case Sync.sync(state.client, state.scope) do
-      {:ok, %{memos: memos, comments: comments}} ->
-        Logger.info("synced memos: #{length(memos)}, comments: #{length(comments)}")
+      {:ok, %{memos: memos, comments: comments, failed_spaces: failed}} ->
+        Log.log("synced", %{memos: length(memos), comments: length(comments), failed_spaces: failed})
         dispatch(memos, comments)
-        Process.send_after(self(), :sync, @sync_interval)
+        Process.send_after(self(), :sync, Application.fetch_env!(:watchbot, :sync_interval) * 1000)
         {:noreply, %{state | failures: 0}}
 
-      {:error, _error} ->
+      {:error, error} ->
+        Log.log("sync_retry", %{failures: state.failures + 1, error: error})
         Process.send_after(self(), :sync, retry_delay(state.failures))
         {:noreply, %{state | failures: state.failures + 1}}
     end
@@ -175,12 +174,14 @@ defmodule Watchbot.Memos do
     end)
   end
 
+  # 只比较当前 memo 与用户（原作者）评论；机器人自己的评论不触发更新。
   defp latest(memo, comments) do
+    comments = Enum.filter(comments, &(&1.creator == memo.creator))
     Enum.max_by([memo | comments], & &1.update_time, DateTime).update_time
   end
 
   defp start_agent(id, update_time) do
-    Logger.info("memos: start agent #{id}")
+    Log.log("memos_agent", %{memo: id})
     if Registry.lookup(Watchbot.Agent.Registry, id) == [] do
       State.save(id, %State{wakeup: DateTime.utc_now(), goal: "", memo_update_time: update_time})
       Scheduler.rescan()
@@ -189,7 +190,11 @@ defmodule Watchbot.Memos do
     end
   end
 
+  # 用户改动 memo/评论：标记待 review，激活后唤醒。
   defp wake(id) do
+    state = State.get(id)
+    State.save(id, %{state | active: true, needs_review: true})
+
     case Registry.lookup(Watchbot.Agent.Registry, id) do
       [{pid, _}] -> send(pid, :wakeup)
       [] -> Scheduler.rescan()
@@ -208,5 +213,5 @@ defmodule Watchbot.Memos do
 
   # 整轮失败按指数退避重试。
   defp retry_delay(failures),
-    do: min(@sync_interval, 60_000 * Integer.pow(2, min(failures, 6)))
+    do: min(Application.fetch_env!(:watchbot, :sync_interval), 60_000 * Integer.pow(2, min(failures, 6)))
 end
