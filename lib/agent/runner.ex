@@ -1,5 +1,6 @@
 defmodule Watchbot.Agent.Runner do
   use GenServer
+  require Logger
 
   def start_link(id) do
     GenServer.start_link(__MODULE__, id, name: {:via, Registry, {Watchbot.Agent.Registry, id}})
@@ -13,6 +14,7 @@ defmodule Watchbot.Agent.Runner do
 
   @impl true
   def handle_info(:wakeup, id) do
+    Logger.info("runner wakeup #{id}")
     state = Watchbot.Agent.State.get(id)
     {:ok, state} = Watchbot.Agent.run(id, state)
     Watchbot.Agent.State.save(id, state)
@@ -21,5 +23,4 @@ defmodule Watchbot.Agent.Runner do
   end
 
   defp delay(id), do: max(0, DateTime.diff(Watchbot.Agent.State.get(id).wakeup, DateTime.utc_now(), :millisecond))
-
 end

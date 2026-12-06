@@ -5,8 +5,9 @@ defmodule Watchbot.Agent.Scheduler do
   # agent 被删（or inactive？）就杀杀杀
 
   use GenServer
+  require Logger
 
-  def start_link(s), do: GenServer.start_link(__MODULE__, s)
+  def start_link(s), do: GenServer.start_link(__MODULE__, s, name: __MODULE__)
 
   @impl true
   def init(s) do
@@ -27,6 +28,7 @@ defmodule Watchbot.Agent.Scheduler do
 
   defp scan(s) do
     ids = Watchbot.Agent.State.list()
+    Logger.debug("scan: agents #{inspect(ids)}")
     Enum.each(ids, &start/1)
     running = Registry.select(Watchbot.Agent.Registry, [{{:"$1", :_, :_}, [], [:"$1"]}])
     for id <- running, id not in ids do
@@ -38,7 +40,9 @@ defmodule Watchbot.Agent.Scheduler do
 
   defp start(id) do
     case DynamicSupervisor.start_child(Watchbot.Agent.Supervisor, {Watchbot.Agent.Runner, id}) do
-      {:ok, _} -> :ok
+      {:ok, _} ->
+        Logger.info("starting agent #{id}")
+        :ok
       {:error, {:already_started, _}} -> :ok
     end
   end

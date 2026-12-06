@@ -6,6 +6,7 @@ defmodule Watchbot.Memos do
   """
 
   use GenServer
+  require Logger
 
   alias Watchbot.Agent.Scheduler
   alias Watchbot.Agent.State
@@ -83,9 +84,10 @@ defmodule Watchbot.Memos do
   @impl true
   def handle_continue(:open, _s) do
     Store.open()
-    config = Application.fetch_env!(:watchbot, __MODULE__)
-    client = Client.new(Keyword.fetch!(config, :base), Keyword.fetch!(config, :token))
+    client = Client.new(Application.fetch_env!(:watchbot, :memos_url), Application.fetch_env!(:watchbot, :memos_token))
     {:ok, scope} = Client.discover_scope(client)
+
+    Logger.info("memos init: #{inspect(scope)}")
 
     state = %{client: client, scope: scope, failures: 0}
     {:noreply, state, {:continue, :sync}}
@@ -105,8 +107,10 @@ defmodule Watchbot.Memos do
   @impl true
   def handle_call({:get, id}, _from, state) do
     reply =
-      with {:ok, memo} <- Client.get_memo(state.client, state.scope, id) do
-        if memo, do: context(state, memo), else: {:ok, :gone}
+      case read_memo(state, id) do
+        {:ok, nil} -> {:ok, :gone}
+        {:ok, memo} -> context(state, memo)
+        error -> error
       end
 
     {:reply, reply, state}
@@ -115,13 +119,22 @@ defmodule Watchbot.Memos do
   @impl true
   def handle_call({:comment, id, message_id, content}, _from, state) do
     reply =
-      case Client.get_memo(state.client, state.scope, id) do
+      case read_memo(state, id) do
         {:ok, nil} -> {:ok, :gone}
         {:ok, memo} -> Client.create_comment(state.client, memo, message_id, content)
         error -> error
       end
 
     {:reply, reply, state}
+  end
+
+  # 403/404 表示任务已不可读，等同 gone；其余错误留给调用方重试。
+  defp read_memo(state, id) do
+    case Client.get_memo(state.client, state.scope, id) do
+      {:ok, memo} -> {:ok, memo}
+      {:error, %Client.Error{status: status}} when status in [403, 404] -> {:ok, nil}
+      error -> error
+    end
   end
 
   defp context(state, memo) do
@@ -133,6 +146,7 @@ defmodule Watchbot.Memos do
   defp sync(state) do
     case Sync.sync(state.client, state.scope) do
       {:ok, %{memos: memos, comments: comments}} ->
+        Logger.info("synced memos: #{length(memos)}, comments: #{length(comments)}")
         dispatch(memos, comments)
         Process.send_after(self(), :sync, @sync_interval)
         {:noreply, %{state | failures: 0}}
@@ -166,6 +180,7 @@ defmodule Watchbot.Memos do
   end
 
   defp start_agent(id, update_time) do
+    Logger.info("memos: start agent #{id}")
     if Registry.lookup(Watchbot.Agent.Registry, id) == [] do
       State.save(id, %State{wakeup: DateTime.utc_now(), goal: "", memo_update_time: update_time})
       Scheduler.rescan()

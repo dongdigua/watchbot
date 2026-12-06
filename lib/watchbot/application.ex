@@ -8,10 +8,10 @@ defmodule Watchbot.Application do
   @impl true
   def start(_type, _args) do
     children = [
-      {WatchBot.Agent.Scheduler, nil},
-      {WatchBot.Memos, nil},
       {Registry, keys: :unique, name: Watchbot.Agent.Registry},
       {DynamicSupervisor, name: Watchbot.Agent.Supervisor, strategy: :one_for_one},
+      {Watchbot.Agent.Scheduler, nil},
+      {Watchbot.Memos, nil},
     ]
 
     # See https://hexdocs.pm/elixir/Supervisor.html

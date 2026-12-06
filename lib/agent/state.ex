@@ -20,7 +20,7 @@ defmodule Watchbot.Agent.State do
   end
 
   @spec get(String.t()) :: t()
-  def get(id), do: hd(:dets.lookup(__MODULE__, id)) |> elem(2)
+  def get(id), do: hd(:dets.lookup(__MODULE__, id)) |> elem(1)
 
   @spec save(String.t(), t()) :: :ok
   def save(id, state), do: :ok = :dets.insert(__MODULE__, {id, state})
