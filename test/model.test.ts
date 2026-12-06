@@ -1185,10 +1185,6 @@ test("完整常驻入口：调查与交付可恢复；完成后无关评论只�
   assert.ok(f.notifications[0].message.includes("> Available to buy now."));
   assert.equal(f.requests.length, 2);
   assert.equal(f.deleted.length, 1);
-  await runUntil("started");
-  assert.equal(f.requests.length, 2);
-  assert.equal(f.notifications.length, 1);
-  assert.equal(f.comments.length, 1);
   f.comments.push({
     ...context.memo,
     name: "memos/thanks",

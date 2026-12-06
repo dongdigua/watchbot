@@ -9,7 +9,7 @@ import { log } from "./log.ts";
 
 let startupStage = "model_config";
 const SYNC_INTERVAL = 60 * 60_000;
-const TICK = 1000;
+const TICK = 60_000;
 
 async function main(): Promise<void> {
   const model = loadModelConfig();
@@ -219,11 +219,17 @@ async function main(): Promise<void> {
 
     log("started", { testMode: TEST_MODE, spaces: scope.spaces.length });
     while (!signal.aborted) {
+      let worked = false;
       try {
-        if (Date.now() >= nextSync) await synchronize();
-        else {
-          const task = storage.claimDue(Date.now());
-          if (task) await runTask(task.name);
+        const now = Date.now();
+        const task = storage.claimDue(now);
+        // 同步退避到期不能抢先重同步，把已到期任务再推迟一个同步周期。
+        if (task && (syncFailures > 0 || now < nextSync)) {
+          await runTask(task.name);
+          worked = true;
+        } else if (now >= nextSync) {
+          await synchronize();
+          worked = true;
         }
       } catch (error) {
         log("operation_retry", {
@@ -241,11 +247,12 @@ async function main(): Promise<void> {
         signal,
         log,
       ).catch(() => log("operation_retry"));
-      try {
-        await sleep(TICK, undefined, { signal });
-      } catch {
-        break;
-      }
+      if (!worked)
+        try {
+          await sleep(TICK, undefined, { signal });
+        } catch {
+          break;
+        }
     }
     log("stopped");
   } finally {

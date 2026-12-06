@@ -976,7 +976,7 @@ test(
 mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 1000 });
 process.on('message', (milliseconds) => {
   mock.timers.tick(milliseconds);
-  process.send('advanced');
+  setImmediate(() => process.send(String(Date.now())));
 });`,
     );
     const child = spawn(
@@ -1044,9 +1044,9 @@ process.on('message', (milliseconds) => {
       60_000, 120_000, 240_000, 480_000, 960_000, 1_920_000, 3_600_000,
     ].entries()) {
       const before = lists;
-      await advance(delay - 1000);
+      await advance(delay - 60_000);
       assert.equal(lists, before, "退避到期前不能重试同步");
-      await advance(1000);
+      await advance(60_000);
       const line = await logLine("sync_retry");
       const nextDelay = Math.min(delay * 2, 3_600_000);
       assert.ok(line.includes(`failures=${index + 2} retryInMs=${nextDelay}`));
@@ -1161,7 +1161,7 @@ process.on('message', (milliseconds) => {
     const commentFailure = await logLine("sync_retry");
     assert.match(commentFailure, /httpStatus=404/);
     assert.match(commentFailure, /request="GET api\/memos"/);
-    await advance(1000);
+    await advance(60_000);
     const cancellation = await logLine("investigation_retry");
     assert.match(cancellation, /httpStatus=404/);
     assert.match(cancellation, /request="GET api\/memos"/);
