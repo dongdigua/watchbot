@@ -1,12 +1,12 @@
 defmodule Watchbot.Agent.State do
-  # 每个 agent 认领一个 memo, 其 id 相等
+  # 每个 agent 认领一个 memo, 其 id 与 memo 的 name 相等 (带 memos/ 资源前缀)
   defstruct [:wakeup, :goal, :notes, :memo_update_time, active: true]
 
   @type t() :: %__MODULE__{
     wakeup: DateTime.t(),
     memo_update_time: DateTime.t(), # most recent updated memo
     goal: String.t(),
-    notes: {DateTime.t(), String.t()},
+    notes: [{String.t(), String.t()}],
     active: bool(),             # archived/deleted/completed，可被重新唤醒
   }
 

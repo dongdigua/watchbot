@@ -9,6 +9,7 @@ defmodule Watchbot.Application do
   def start(_type, _args) do
     children = [
       {WatchBot.Agent.Scheduler, nil},
+      {WatchBot.Memos, nil},
       {Registry, keys: :unique, name: Watchbot.Agent.Registry},
       {DynamicSupervisor, name: Watchbot.Agent.Supervisor, strategy: :one_for_one},
     ]

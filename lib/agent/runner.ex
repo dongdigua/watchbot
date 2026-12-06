@@ -14,7 +14,7 @@ defmodule Watchbot.Agent.Runner do
   @impl true
   def handle_info(:wakeup, id) do
     state = Watchbot.Agent.State.get(id)
-    {:ok, state} = Watchbot.Agent.run(state)
+    {:ok, state} = Watchbot.Agent.run(id, state)
     Watchbot.Agent.State.save(id, state)
     Process.send_after(self(), :wakeup, delay(id))
     {:noreply, id}

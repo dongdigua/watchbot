@@ -22,6 +22,7 @@ defmodule Watchbot.Agent.Scheduler do
   @impl true
   def handle_cast(:rescan, s), do: {:noreply, scan(s)}
 
+  # 新 memos 先跑一遍 agent，生成需要的东西后，再存盘触发 rescan
   def rescan(), do: GenServer.cast(__MODULE__, :rescan)
 
   defp scan(s) do
