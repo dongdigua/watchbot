@@ -13,18 +13,29 @@ defmodule Watchbot.Agent do
         Log.log("\n" <> Enum.join(Enum.map(messages, fn x -> inspect(x.content) end), "\n---\n"))
         Log.log("agent_start", %{memo: id, goal: state.goal})
 
-        # 只有用户改过（needs_review）才先 review；定时到点直接调查。
-        {:ok, result} = Alloy.run(nil,
-          provider: Application.fetch_env!(:watchbot, :provider),
-          system_prompt: Prompt.system(),
-          tools: [Tool.Submit | Tool.Browser.tools()],
-          stop_after_tool: "submit",
-          until_tool: "submit",
-          tool_validation: :schema,
-          middleware: [Middleware.Browser],
-          context: %{memo: id},
-          messages: messages
-        )
+        # 每轮调查独立的浏览器会话，避免并发 agent 踩同一页面。
+        {:ok, browser} = Tool.Browser.open(id)
+
+        result =
+          try do
+            {:ok, result} =
+              Alloy.run(nil,
+                provider: Application.fetch_env!(:watchbot, :provider),
+                system_prompt: Prompt.system(),
+                tools: [Tool.Submit | Tool.Browser.tools(browser)],
+                stop_after_tool: "submit",
+                until_tool: "submit",
+                tool_validation: :schema,
+                tool_concurrency: 1,
+                middleware: [Middleware.Browser],
+                context: %{memo: id},
+                messages: messages
+              )
+
+            result
+          after
+            Tool.Browser.close(browser)
+          end
 
         tool_result =
           case result.metadata[:final_tool] do
