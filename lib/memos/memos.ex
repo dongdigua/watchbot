@@ -193,7 +193,7 @@ defmodule Watchbot.Memos do
   # 用户改动 memo/评论：标记待 review，激活后唤醒。
   defp wake(id) do
     state = State.get(id)
-    State.save(id, %{state | active: true, needs_review: true})
+    State.save(id, %{state | active: true})
 
     case Registry.lookup(Watchbot.Agent.Registry, id) do
       [{pid, _}] -> send(pid, :wakeup)

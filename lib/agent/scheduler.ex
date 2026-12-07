@@ -30,7 +30,7 @@ defmodule Watchbot.Agent.Scheduler do
   defp scan(s) do
     ids = Watchbot.Agent.State.list()
     Log.log("scheduler_scan", %{agents: ids})
-    Enum.each(ids, &start/1)
+    Enum.each(ids, &start_agent/1)
     running = Registry.select(Watchbot.Agent.Registry, [{{:"$1", :_, :_}, [], [:"$1"]}])
     for id <- running, id not in ids do
       [{pid, _}] = Registry.lookup(Watchbot.Agent.Registry, id)
@@ -39,7 +39,7 @@ defmodule Watchbot.Agent.Scheduler do
     s
   end
 
-  defp start(id) do
+  defp start_agent(id) do
     case DynamicSupervisor.start_child(Watchbot.Agent.Supervisor, {Watchbot.Agent.Runner, id}) do
       {:ok, _} ->
         Log.log("runner_start", %{memo: id})

@@ -30,8 +30,8 @@ defmodule Watchbot.Agent do
                 middleware: [Middleware.Browser],
                 context: %{memo: id},
                 messages: messages,
-                timeout_ms: 10 * 60_000,
-                tool_timeout: 5 * 60_000
+                timeout_ms: 15 * 60_000,
+                tool_timeout: 10 * 60_000
               )
 
             result
@@ -42,7 +42,7 @@ defmodule Watchbot.Agent do
         tool_result =
           case result.metadata[:final_tool] do
             %{structured_data: data} -> data
-            _ -> {nil, nil}
+            _ -> result
           end
 
         Log.log("agent_stop", tool_result)
