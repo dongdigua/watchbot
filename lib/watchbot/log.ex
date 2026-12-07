@@ -3,8 +3,12 @@ defmodule Watchbot.Log do
 
   require Logger
 
-  @spec log(String.t(), map()) :: :ok
-  def log(event, details \\ %{}) do
+  @spec log(String.t(), map() | term()) :: :ok
+  def log(event, details \\ %{})
+
+  def log(event, details) when not is_map(details), do: log(event, %{result: details})
+
+  def log(event, details) do
     fields =
       details
       |> Enum.reject(fn {_key, value} -> is_nil(value) end)

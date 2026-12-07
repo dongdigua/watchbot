@@ -69,12 +69,12 @@ defmodule Watchbot.Memos do
 
   def start_link(s), do: GenServer.start_link(__MODULE__, s, name: __MODULE__)
 
-  def get(id), do: GenServer.call(__MODULE__, {:get, id})
+  def get(id), do: GenServer.call(__MODULE__, {:get, id}, 30_000)
 
-  def robot(), do: GenServer.call(__MODULE__, :robot)
+  def robot(), do: GenServer.call(__MODULE__, :robot, 30_000)
 
   def comment(id, message_id, content),
-    do: GenServer.call(__MODULE__, {:comment, id, message_id, content})
+    do: GenServer.call(__MODULE__, {:comment, id, message_id, content}, 30_000)
 
   @impl true
   def init(_s), do: {:ok, nil, {:continue, :open}}
@@ -165,7 +165,7 @@ defmodule Watchbot.Memos do
 
       case Store.get(memo.name) do
         nil ->
-          start_agent(memo.name, fresh)
+          start_agent(memo.name)
 
         previous ->
           if DateTime.compare(fresh, latest(previous.memo, previous.comments)) == :gt,
@@ -180,10 +180,10 @@ defmodule Watchbot.Memos do
     Enum.max_by([memo | comments], & &1.update_time, DateTime).update_time
   end
 
-  defp start_agent(id, update_time) do
+  defp start_agent(id) do
     Log.log("memos_agent", %{memo: id})
     if Registry.lookup(Watchbot.Agent.Registry, id) == [] do
-      State.save(id, %State{wakeup: DateTime.utc_now(), goal: "", memo_update_time: update_time})
+      State.save(id, %State{wakeup: DateTime.utc_now(), goal: ""})
       Scheduler.rescan()
     else
       wake(id)

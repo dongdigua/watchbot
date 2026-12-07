@@ -76,18 +76,17 @@ defmodule Watchbot.Agent.Tool.Submit do
   end
 
   defp gotify(%{"state" => "satisfied"} = input) do
-    # url = Application.fetch_env!(:watchbot, :gotify_url) <> "/message"
-    # token = Application.fetch_env!(:watchbot, :gotify_token)
+    url = Application.fetch_env!(:watchbot, :gotify_url) <> "/message"
+    token = Application.fetch_env!(:watchbot, :gotify_token)
 
-    # case Req.post(url,
-    #        headers: [{"x-gotify-key", token}],
-    #        form: [title: input["notification"], message: input["comment"]]
-    #      ) do
-    #   {:ok, %{status: status}} when status in 200..299 -> :ok
-    #   {:ok, %{status: status}} -> {:error, "Gotify 请求失败（HTTP #{status}）"}
-    #   {:error, _reason} -> {:error, "Gotify 请求失败"}
-    # end
-    :ok
+    case Req.post(url,
+           headers: [{"x-gotify-key", token}],
+           form: [title: input["notification"], message: input["comment"]]
+         ) do
+      {:ok, %{status: status}} when status in 200..299 -> :ok
+      {:ok, %{status: status}} -> {:error, "Gotify 请求失败（HTTP #{status}）"}
+      {:error, _reason} -> {:error, "Gotify 请求失败"}
+    end
   end
 
   defp gotify(_input), do: :ok
@@ -135,17 +134,17 @@ defmodule Watchbot.Agent.Tool.Submit do
           description:
             "仅存本地供下轮模型核对的简短事实备忘（不发给用户），记录关键版本号、日期、已核查页面等基线；无则空字符串"
         },
-        notification: %{
-          type: "string",
-          description: "(仅 satisfied) Gotify 通知的标题；其他 state 留空字符串"
-        },
         nextcheck: %{
           type: "string",
           description:
             "下次检查的具体时间，带时区的 ISO 8601 字符串；仅 ongoing 需要，其他 state 留空字符串"
+        },
+        notification: %{
+          type: "string",
+          description: "(仅 satisfied) Gotify 通知的标题；其他 state 留空字符串"
         }
       },
-      required: ["goal", "state", "comment", "note", "nextcheck"]
+      required: ["state", "goal", "comment", "note", "nextcheck"]
     }
   end
 end

@@ -25,5 +25,5 @@ watchbot-*.tar
 # I just don't like a lock
 mix.lock
 
-/config/
+/config/runtime.exs
 /data/

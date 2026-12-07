@@ -10,7 +10,7 @@ defmodule Watchbot.Agent do
     case Prompt.messages(id) do
       {:ok, messages} ->
 
-        Log.log("\n" <> Enum.join(Enum.map(messages, fn x -> inspect(x.content) end), "\n---\n"))
+        # Log.log("\n" <> Enum.join(Enum.map(messages, fn x -> inspect(x.content) end), "\n---\n"))
         Log.log("agent_start", %{memo: id, goal: state.goal})
 
         # 每轮调查独立的浏览器会话，避免并发 agent 踩同一页面。
@@ -29,7 +29,9 @@ defmodule Watchbot.Agent do
                 tool_concurrency: 1,
                 middleware: [Middleware.Browser],
                 context: %{memo: id},
-                messages: messages
+                messages: messages,
+                timeout_ms: 10 * 60_000,
+                tool_timeout: 5 * 60_000
               )
 
             result
