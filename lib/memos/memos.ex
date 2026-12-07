@@ -181,7 +181,7 @@ defmodule Watchbot.Memos do
   end
 
   defp start_agent(id) do
-    Log.log("memos_agent", %{memo: id})
+    Log.log("memos_trigger", %{memo: id})
     if Registry.lookup(Watchbot.Agent.Registry, id) == [] do
       State.save(id, %State{wakeup: DateTime.utc_now(), goal: ""})
       Scheduler.rescan()

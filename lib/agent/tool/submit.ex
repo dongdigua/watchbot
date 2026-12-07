@@ -18,11 +18,12 @@ defmodule Watchbot.Agent.Tool.Submit do
   def execute(input, context) do
     now = DateTime.utc_now()
 
+    id = context[:memo]
+    state = State.get(id)
+
     with {:ok, nextcheck} <- nextcheck(input["state"], input["nextcheck"], now),
-         {:ok, posted} <- comment(context[:memo], with_nextcheck(input["comment"], nextcheck)),
+         {:ok, posted} <- comment(id, format_comment(input, nextcheck)),
          :ok <- gotify(input) do
-      id = context[:memo]
-      state = State.get(id)
 
       new_goal = if input["goal"] == nil or input["goal"] == "" do state.goal else input["goal"] end
       state = %{
@@ -34,7 +35,7 @@ defmodule Watchbot.Agent.Tool.Submit do
       state = if nextcheck, do: %{state | wakeup: nextcheck}, else: %{state | active: false}
       State.save(id, state)
 
-      {:ok, "结果已接收，本轮结束", %{nextcheck: nextcheck, note: input["note"], goal: new_goal, state: input["state"]}}
+      {:ok, "结果已接收，本轮结束", %{memo: id, nextcheck: nextcheck, goal: new_goal, state: input["state"], note: input["note"]}}
     end
   end
 
@@ -55,13 +56,13 @@ defmodule Watchbot.Agent.Tool.Submit do
     end
   end
 
-  # 评论里附上下次检查时间，和 TS 的 progress comment 一致。
-  defp with_nextcheck("", _nextcheck), do: ""
-  defp with_nextcheck(text, nil), do: text
-
-  defp with_nextcheck(text, nextcheck) do
+  defp format_comment(%{"comment" => ""}, _nextcheck), do: ""
+  defp format_comment(%{"comment" => text}, nil), do: text
+  defp format_comment(%{"comment" => text}, nextcheck) do
     text <> "\n\n下次检查：" <> Calendar.strftime(DateTime.shift_zone!(nextcheck, "Asia/Shanghai"), "%m-%d %H:%M")
   end
+
+
 
   defp comment(_id, ""), do: {:ok, nil}
 
@@ -122,7 +123,7 @@ defmodule Watchbot.Agent.Tool.Submit do
         },
         goal: %{
           type: "string",
-          description: "若先前无目标，填写目标，若目标有更改，填写更新后的目标，否则留空"
+          description: "若先前无目标(/goal 不存在或为空)，填写目标，若目标有更改，填写更新后的目标，否则留空"
         },
         comment: %{
           type: "string",
