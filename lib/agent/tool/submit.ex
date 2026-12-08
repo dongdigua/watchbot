@@ -7,7 +7,7 @@ defmodule Watchbot.Agent.Tool.Submit do
   def name(), do: "submit"
 
   @impl true
-  def description(), do: "提交本轮观察和下次检查计划。提交后结束本轮。"
+  def description(), do: "提交本轮观察和下次检查计划。"
 
   @impl true
   def result_type(), do: :structured
@@ -17,52 +17,62 @@ defmodule Watchbot.Agent.Tool.Submit do
   @impl true
   def execute(input, context) do
     now = DateTime.utc_now()
-
     id = context[:memo]
     state = State.get(id)
 
     with {:ok, nextcheck} <- nextcheck(input["state"], input["nextcheck"], now),
-         {:ok, posted} <- comment(id, format_comment(input, nextcheck)),
-         :ok <- gotify(input) do
+         {:ok, text} <- comment_text(input, nextcheck, state),
+         {:ok, posted} <- comment(id, text),
+         :ok <- gotify(input, text) do
+      goal = if input["goal"] in [nil, ""], do: state.goal, else: input["goal"]
 
-      new_goal = if input["goal"] == nil or input["goal"] == "" do state.goal else input["goal"] end
       state = %{
         state
-        | goal: new_goal,
-          notes: [{{comment_id(posted, id), DateTime.utc_now()}, input["note"]} | (state.notes || [])]
+        | goal: goal,
+          notes: [{{comment_id(posted, id), now}, input["note"]} | (state.notes || [])]
       }
 
       state = if nextcheck, do: %{state | wakeup: nextcheck}, else: %{state | active: false}
       State.save(id, state)
 
-      {:ok, "结果已接收，本轮结束", %{memo: id, nextcheck: nextcheck, goal: new_goal, state: input["state"], note: input["note"]}}
+      {:ok, "结果已接收，本轮结束",
+       %{
+         memo: id,
+         state: input["state"],
+         goal: goal,
+         comment: text,
+         note: input["note"],
+         nextcheck: nextcheck
+       }}
     end
   end
 
-  defp comment_id(%{name: name}, _id), do: name
+  def comment_text(input, nextcheck, state) do
+    comment = input["comment"] || %{}
+    text = String.trim(comment["text"] || "")
+    forced? = state.notes in [nil, []] or input["state"] in ["satisfied", "needs_input"]
 
-  defp comment_id(nil, id) do
-    case Watchbot.Memos.Store.get(id) do
-      nil ->
-        nil
+    cond do
+      text == "" and forced? ->
+        {:error, "首轮检查、satisfied、needs_input 都必须发送评论：comment.text 不能为空"}
 
-      %{comments: comments} ->
-        robot = Watchbot.Memos.robot()
+      text == "" and comment["send"] == true ->
+        {:error, "comment.send 为 true 时 comment.text 不能为空"}
 
-        case Enum.filter(comments, &(&1.creator == robot)) do
-          [] -> nil
-          list -> Enum.max_by(list, & &1.update_time, DateTime).name
-        end
+      text == "" ->
+        {:ok, ""}
+
+      true ->
+        {:ok, append_nextcheck(text, nextcheck)}
     end
   end
 
-  defp format_comment(%{"comment" => ""}, _nextcheck), do: ""
-  defp format_comment(%{"comment" => text}, nil), do: text
-  defp format_comment(%{"comment" => text}, nextcheck) do
-    text <> "\n\n下次检查：" <> Calendar.strftime(DateTime.shift_zone!(nextcheck, "Asia/Shanghai"), "%m-%d %H:%M")
+  defp append_nextcheck(text, nil), do: text
+
+  defp append_nextcheck(text, at) do
+    local = DateTime.shift_zone!(at, "Asia/Shanghai")
+    text <> "\n\n下次检查：" <> Calendar.strftime(local, "%m-%d %H:%M")
   end
-
-
 
   defp comment(_id, ""), do: {:ok, nil}
 
@@ -76,13 +86,31 @@ defmodule Watchbot.Agent.Tool.Submit do
     end
   end
 
-  defp gotify(%{"state" => "satisfied"} = input) do
+  defp comment_id(%{name: name}, _id), do: name
+
+  # 本轮没发评论时，note 归到上一条机器人评论下；从未评论过就挂在 memo 自己身上。
+  defp comment_id(nil, id) do
+    comments =
+      case Watchbot.Memos.Store.get(id) do
+        nil -> []
+        %{comments: comments} -> comments
+      end
+
+    robot = Watchbot.Memos.robot()
+
+    case Enum.filter(comments, &(&1.creator == robot)) do
+      [] -> id
+      list -> Enum.max_by(list, & &1.update_time, DateTime).name
+    end
+  end
+
+  defp gotify(%{"state" => "satisfied"} = input, text) do
     url = Application.fetch_env!(:watchbot, :gotify_url) <> "/message"
     token = Application.fetch_env!(:watchbot, :gotify_token)
 
     case Req.post(url,
            headers: [{"x-gotify-key", token}],
-           form: [title: input["notification"], message: input["comment"]]
+           form: [title: input["notification"], message: text]
          ) do
       {:ok, %{status: status}} when status in 200..299 -> :ok
       {:ok, %{status: status}} -> {:error, "Gotify 请求失败（HTTP #{status}）"}
@@ -90,7 +118,7 @@ defmodule Watchbot.Agent.Tool.Submit do
     end
   end
 
-  defp gotify(_input), do: :ok
+  defp gotify(_input, _text), do: :ok
 
   defp nextcheck("ongoing", value, now) when is_binary(value) and value != "" do
     with {:ok, at, _offset} <- DateTime.from_iso8601(value) do
@@ -123,26 +151,38 @@ defmodule Watchbot.Agent.Tool.Submit do
         },
         goal: %{
           type: "string",
-          description: "若先前无目标(/goal 不存在或为空)，填写目标，若目标有更改，填写更新后的目标，否则留空"
+          description:
+            "首次运行必填：你对用户目标的一两句话理解；之后仅在目标有实质变化时更新，否则留空"
         },
         comment: %{
-          type: "string",
-          description:
-            "如果用户新增/更改的留言有实质性变化，且，相对上次 notes 记录，网页事实有值得评论告诉用户的变化时：直接给用户看的 1-2 句平实结论（尽量 80 字以内）：先说结果和关键新变化；不寒暄、不复述排查过程、不写未变化页面/404/无关项目/内部状态；首次任务可顺带确认正在盯什么；需要用户补充信息也通过此工具发评论。否则（用户输入为无关改动/仅措辞变化，或，网页内容相比上次 notes 无实质变化）填空字符串"
+          type: "object",
+          properties: %{
+            send: %{
+              type: "boolean",
+              description:
+                "只有用户的新留言需要回复、或网页事实出现了值得告知用户的变化时才填 true（首轮、satisfied、needs_input 必为 true）；否则 false"
+            },
+            text: %{
+              type: "string",
+              description:
+                "send=true 时给用户看的 1-2 句平实结论（尽量 80 字以内）：先说结果和关键新变化，首次可顺带说清在盯什么，需要补充信息时把问题写在这里；send=false 时留空"
+            }
+          },
+          required: ["send"]
         },
         note: %{
           type: "string",
           description:
-            "仅存本地供下轮模型核对的简短事实备忘（不发给用户），记录关键版本号、日期、已核查页面等基线；无则空字符串"
+            "仅存本地供下轮自己核对的简短备忘（不发给用户）：核对基线（关键版本号、日期、已核查页面、404、空结果）和本轮判断依据；无则空字符串"
         },
         nextcheck: %{
           type: "string",
           description:
-            "下次检查的具体时间，带时区的 ISO 8601 字符串；仅 ongoing 需要，其他 state 留空字符串"
+            "仅 ongoing 必填：下次检查的具体时间，带时区的 ISO 8601 字符串。按 now 和 Asia/Shanghai 时区选未来时间，除非十分紧迫默认排在白天 7:00~9:00 / 12:00~14:00，避开晚睡前；其他 state 留空字符串"
         },
         notification: %{
           type: "string",
-          description: "(仅 satisfied) Gotify 通知的标题；其他 state 留空字符串"
+          description: "(仅 satisfied) Gotify 通知的简短标题；其他 state 留空字符串"
         }
       },
       required: ["state", "goal", "comment", "note", "nextcheck"]
