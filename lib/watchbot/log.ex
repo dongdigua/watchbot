@@ -6,7 +6,8 @@ defmodule Watchbot.Log do
   @spec log(String.t(), map() | term()) :: :ok
   def log(event, details \\ %{})
 
-  def log(event, details) when not is_map(details), do: log(event, %{result: details})
+  def log(event, details) when not is_map(details) or is_struct(details),
+    do: log(event, %{result: details})
 
   def log(event, details) do
     fields =

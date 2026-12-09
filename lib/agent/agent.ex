@@ -31,7 +31,8 @@ defmodule Watchbot.Agent do
                 context: %{memo: id},
                 messages: messages,
                 timeout_ms: 15 * 60_000,
-                tool_timeout: 10 * 60_000
+                tool_timeout: 10 * 60_000,
+                max_turns: 64
               )
 
             result
