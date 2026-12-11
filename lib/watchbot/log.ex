@@ -6,10 +6,14 @@ defmodule Watchbot.Log do
   @spec log(String.t(), map() | term()) :: :ok
   def log(event, details \\ %{})
 
+  def log(event, details) when is_list(details), do: log_fields(event, details)
+
   def log(event, details) when not is_map(details) or is_struct(details),
     do: log(event, %{result: details})
 
-  def log(event, details) do
+  def log(event, details), do: log_fields(event, details)
+
+  defp log_fields(event, details) do
     fields =
       details
       |> Enum.reject(fn {_key, value} -> is_nil(value) end)

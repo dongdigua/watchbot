@@ -40,21 +40,25 @@ defmodule Watchbot.Agent do
             Tool.Browser.close(browser)
           end
 
-        usage =
-          Map.take(result.usage, [:input_tokens, :cache_read_input_tokens, :output_tokens])
-          |> Map.put(:turns, result.turns)
+        usage = [
+          turns: result.turns,
+          input_tokens: result.usage.input_tokens,
+          cache_read_input_tokens: result.usage.cache_read_input_tokens,
+          output_tokens: result.usage.output_tokens,
+        ]
 
         details =
           case result.metadata[:final_tool] do
-            # note 较长，排到最后；map ≤ 32 键时打印保持插入顺序。
             %{structured_data: data} ->
-              data
-              |> Map.drop([:note])
-              |> Map.merge(usage)
-              |> Map.merge(Map.take(data, [:note]))
+              head =
+                data
+                |> Enum.reject(fn {key, _} -> key in [:goal, :note] end)
+                |> Enum.sort_by(&elem(&1, 0))
+
+              head ++ usage ++ [{:goal, data[:goal]}, {:note, data[:note]}]
 
             _ ->
-              Map.merge(%{result: result}, usage)
+              [{:result, result} | usage]
           end
 
         Log.log("agent_stop", details)
