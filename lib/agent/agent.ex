@@ -40,13 +40,24 @@ defmodule Watchbot.Agent do
             Tool.Browser.close(browser)
           end
 
-        tool_result =
+        usage =
+          Map.take(result.usage, [:input_tokens, :cache_read_input_tokens, :output_tokens])
+          |> Map.put(:turns, result.turns)
+
+        details =
           case result.metadata[:final_tool] do
-            %{structured_data: data} -> data
-            _ -> result
+            # note 较长，排到最后；map ≤ 32 键时打印保持插入顺序。
+            %{structured_data: data} ->
+              data
+              |> Map.drop([:note])
+              |> Map.merge(usage)
+              |> Map.merge(Map.take(data, [:note]))
+
+            _ ->
+              Map.merge(%{result: result}, usage)
           end
 
-        Log.log("agent_stop", tool_result)
+        Log.log("agent_stop", details)
 
       # 任务已不可读：停用后让 scheduler 回收 Runner。
       :gone ->

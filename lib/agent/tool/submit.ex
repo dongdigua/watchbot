@@ -40,7 +40,6 @@ defmodule Watchbot.Agent.Tool.Submit do
          memo: id,
          state: input["state"],
          goal: goal,
-         comment: text,
          note: input["note"],
          nextcheck: nextcheck
        }}
