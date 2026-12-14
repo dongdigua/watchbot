@@ -42,7 +42,7 @@ defmodule Watchbot.Agent.Scheduler do
   defp start_agent(id) do
     case DynamicSupervisor.start_child(Watchbot.Agent.Supervisor, {Watchbot.Agent.Runner, id}) do
       {:ok, _} ->
-        Log.log("runner_start", %{memo: id})
+        Log.log("runner_start", %{memo: id, wakeup: Watchbot.Agent.State.get(id).wakeup})
         :ok
       {:error, {:already_started, _}} -> :ok
     end

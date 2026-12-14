@@ -1,7 +1,8 @@
 import Config
 
 config :logger,
-  level: :info
+  level: :info,
+  default_formatter: [format: "[$level] $message\n"]
 
 config :elixir, :time_zone_database, Tzdata.TimeZoneDatabase
 
