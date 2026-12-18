@@ -17,72 +17,74 @@ defmodule Watchbot.Agent.Prompt do
 
   def system(), do: @system
 
-  @spec messages(String.t()) :: {:ok, [Alloy.Message]} | :gone
+  @spec messages(String.t()) ::
+          {:ok, [Alloy.Message], {Watchbot.Memos.t(), [Watchbot.Memos.t()]}} | :gone
   def messages(id) do
     case Watchbot.Memos.get(id) do
-      {:ok, %{memo: memo, comments: comments}} -> {:ok, build(memo, comments, id)}
+      {:ok, %{memo: memo, comments: comments}} -> {:ok, build(memo, comments, id), {memo, comments}}
       {:ok, :gone} -> :gone
     end
   end
 
+  @spec build(Watchbot.Memos.t(), [Watchbot.Memos.t()], String.t()) :: [Alloy.Message]
   defp build(memo, comments, id) do
     robot = Watchbot.Memos.robot()
     state = Watchbot.Agent.State.get(id)
     previous = Watchbot.Memos.Store.get(id)
+    now = DateTime.now!("Asia/Shanghai")
 
     messages =
-      [
-        Message.user(
-          item(memo, previous && previous.memo, previous != nil) <>
-            notes_suffix(memo.name, state.notes)
-        )
-        | goal(state.goal)
-      ] ++
-        (comments
-         |> Enum.filter(&(&1.creator == robot or &1.creator == memo.creator))
-         |> Enum.map(fn comment ->
-           old = previous && Enum.find(previous.comments, &(&1.name == comment.name))
+      if previous && previous.memo do
+        # 取最近 3 条防止上下文爆炸
+        recent_notes = state.notes |> List.wrap() |> Enum.take(3)
 
-           if comment.creator == robot,
-             do: robot_message(comment, old, previous != nil, state.notes),
-             else: Message.user(item(comment, old, previous != nil))
-         end)) ++
+        [
+          Message.user(item(memo, previous.memo) <> notes_suffix(memo.name, recent_notes))
+          | goal(state.goal)
+        ] ++
+          (comments
+           |> Enum.filter(&(&1.creator in [robot, memo.creator]))
+           |> Enum.map(fn comment ->
+             old = Enum.find(previous.comments, &(&1.name == comment.name))
+
+             if(comment.creator == robot, do: "[你之前发的评论]\n", else: "") <>
+               item(comment, old) <>
+               notes_suffix(comment.name, recent_notes)
+           end)
+           |> Enum.map(&Message.user(&1)))
+      else
+        [Message.user(item(memo, nil))]
+      end ++
         [
           Message.user(
             "<current_time>" <>
-              DateTime.to_iso8601(DateTime.now!("Asia/Shanghai")) <> "</current_time>"
+              DateTime.to_iso8601(now) <> " " <> Calendar.strftime(now, "%A") <> "</current_time>"
           )
         ]
 
-    Watchbot.Memos.save([memo], comments)
     messages
   end
 
-  # 没有基线（首次运行）：全部按创建时间给出。
-  # 有基线时：没变的标 created，变了的把新旧各标 updated。
-  defp item(current, _previous, false),
+  # use updated if changed, otherwise created
+  defp item(current, nil),
     do: "created: " <> time(current.create_time) <> "\n" <> current.content
 
-  defp item(current, nil, true),
+  defp item(current, %{content: content}) when content == current.content,
     do: "created: " <> time(current.create_time) <> "\n" <> current.content
 
-  defp item(current, %{content: content}, true) when content == current.content,
-    do: "created: " <> time(current.create_time) <> "\n" <> current.content
-
-  defp item(current, previous, true) do
-    "updated(old): " <> time(previous.update_time) <> "\n" <> previous.content <> "\n" <>
+  defp item(current, previous) do
+    "updated(old): " <>
+      time(previous.update_time) <>
+      "\n" <>
+      previous.content <>
+      "\n" <>
       "updated(new): " <> time(current.update_time) <> "\n" <> current.content
-  end
-
-  defp robot_message(comment, previous, compared?, notes) do
-    content = item(comment, previous, compared?)
-    Message.user("[你之前发的评论]\n" <> content <> notes_suffix(comment.name, notes))
   end
 
   defp notes_suffix(id, notes) do
     case notes(id, notes) do
       [] -> ""
-      list -> "\nnote:\n" <> Enum.join(list, "\nnote:\n")
+      list -> "\n" <> Enum.join(list, "\n")
     end
   end
 
@@ -94,7 +96,7 @@ defmodule Watchbot.Agent.Prompt do
       {{id, _time}, _note} -> id == comment_id
       _older -> false
     end)
-    |> Enum.map(fn {_key, note} -> note end)
+    |> Enum.map(fn {{_id, at}, note} -> "[note@" <> time(at) <> "]\n" <> note end)
     |> Enum.reverse()
   end
 
