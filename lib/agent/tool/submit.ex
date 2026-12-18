@@ -165,7 +165,7 @@ defmodule Watchbot.Agent.Tool.Submit do
             text: %{
               type: "string",
               description:
-                "send=true 时给用户看的 1-2 句平实结论（尽量 80 字以内）：先说结果和关键新变化，首次可顺带说清在盯什么，需要补充信息时把问题写在这里；send=false 时留空"
+                "send=true 时给用户看的 1-2 句平实结论（尽量 80 字以内）：先说结果和关键新变化，没有变化的不用说，首次可顺带说清在盯什么，需要补充信息时把问题写在这里；send=false 时留空"
             }
           },
           required: ["send"]
