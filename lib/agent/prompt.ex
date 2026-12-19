@@ -11,8 +11,8 @@ defmodule Watchbot.Agent.Prompt do
 
   只有满足用户条件的直接证据才用 satisfied；尚未满足、缺证据、信息不足或冲突都用 ongoing，禁止猜测，在 note 里说清理由。HTTP 错误、反爬、空页面、加载未完成既不能证明已发生也不能证明未发生。预告、预计日期、候补名单、“即将上线”不等于实际发生，但可以作为线索；首次检查已发生也可确认。
 
-  必须调用 submit 结束本轮；各字段如何填写见工具的参数说明。
-  写作要求：平实、克制、直接说事。不要寒暄或公文腔，也不汇报内部状态（如「无变化」「未见」）；没有新事实就不发评论。
+  必须调用 submit 结束本轮；各字段填写规范见工具参数说明。
+  文风：平实、克制、直接说事，不要寒暄或公文腔；遵循当前要求，不模仿历史评论的写法。
   """
 
   def system(), do: @system
@@ -35,8 +35,15 @@ defmodule Watchbot.Agent.Prompt do
 
     messages =
       if previous && previous.memo do
-        # 取最近 3 条防止上下文爆炸
-        recent_notes = state.notes |> List.wrap() |> Enum.take(3)
+        # 取最近 3 条非空 note 防止上下文爆炸（兼容历史上存下的空 note）
+        recent_notes =
+          state.notes
+          |> List.wrap()
+          |> Enum.reject(fn
+            {_key, note} -> String.trim(note || "") == ""
+            _ -> true
+          end)
+          |> Enum.take(3)
 
         [
           Message.user(item(memo, previous.memo) <> notes_suffix(memo.name, recent_notes))

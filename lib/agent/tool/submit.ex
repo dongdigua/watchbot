@@ -25,12 +25,11 @@ defmodule Watchbot.Agent.Tool.Submit do
          {:ok, posted} <- comment(id, text),
          :ok <- gotify(input, text) do
       goal = if input["goal"] in [nil, ""], do: state.goal, else: input["goal"]
+      note = String.trim(input["note"] || "")
+      notes = state.notes || []
+      notes = if note == "", do: notes, else: [{{comment_id(posted, id), now}, note} | notes]
 
-      state = %{
-        state
-        | goal: goal,
-          notes: [{{comment_id(posted, id), now}, input["note"]} | (state.notes || [])]
-      }
+      state = %{state | goal: goal, notes: notes}
 
       state = if nextcheck, do: %{state | wakeup: nextcheck}, else: %{state | active: false}
       State.save(id, state)
@@ -50,7 +49,7 @@ defmodule Watchbot.Agent.Tool.Submit do
   def comment_text(input, nextcheck, state) do
     comment = input["comment"] || %{}
     text = String.trim(comment["text"] || "")
-    forced? = state.notes in [nil, []] or input["state"] in ["satisfied", "needs_input"]
+    forced? = is_nil(state.notes) or input["state"] in ["satisfied", "needs_input"]
 
     cond do
       text == "" and forced? ->
@@ -165,7 +164,7 @@ defmodule Watchbot.Agent.Tool.Submit do
             text: %{
               type: "string",
               description:
-                "send=true 时给用户看的 1-2 句平实结论（尽量 80 字以内）：先说结果和关键新变化（必要时用 markdown footnote [^1] 贴出链接），没有变化的不用说，首次可顺带说清在盯什么，需要补充信息时把问题写在这里；send=false 时留空"
+                "send=true 时给用户看的 1-2 句结论（正文尽量 80 字以内，不含脚注）：只写结果与新变化，禁止提及未变化的追踪项；提及网页新变化须用 markdown footnote [^1] 附上对应页面链接；首次可顺带说明追踪目标，needs_input 时直接提问；send=false 时留空"
             }
           },
           required: ["send"]
@@ -173,7 +172,7 @@ defmodule Watchbot.Agent.Tool.Submit do
         note: %{
           type: "string",
           description:
-            "仅存本地供下轮自己核对的简短备忘（不发给用户）：核对基线（关键版本号、日期、已核查页面、404、空结果）和本轮判断依据；无则空字符串"
+            "仅存本地供下轮核对的简短备忘（不发给用户）：仅记录新的核对基线与判断依据；无新信息则留空"
         },
         nextcheck: %{
           type: "string",
